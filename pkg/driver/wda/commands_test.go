@@ -5354,7 +5354,21 @@ func TestScrollUntilVisibleCenterElementFailsAtScrollEnd(t *testing.T) {
 		if len(sim.centeringDrags) != c.wantDrags {
 			t.Errorf("%s: expected %d centering drags, got %d", c.name, c.wantDrags, len(sim.centeringDrags))
 		}
+		if got := dragTrailEntries(result.Error); got != c.wantDrags {
+			t.Errorf("%s: error should trail %d drags, trails %d: %v", c.name, c.wantDrags, got, result.Error)
+		}
 	}
+}
+
+// dragTrailEntries counts the drags a centering error's [drags: ...] trail
+// records, -1 when it has no trail.
+func dragTrailEntries(err error) int {
+	msg := err.Error()
+	i := strings.Index(msg, "[drags: ")
+	if i < 0 {
+		return -1
+	}
+	return strings.Count(msg[i:], "offset ")
 }
 
 // Centering that keeps moving but never arrives stops after maxCenterDrags.
@@ -5366,6 +5380,9 @@ func TestScrollUntilVisibleCenterElementBoundsDrags(t *testing.T) {
 	}
 	if len(sim.centeringDrags) != maxCenterDrags {
 		t.Errorf("expected %d centering drags, got %d", maxCenterDrags, len(sim.centeringDrags))
+	}
+	if got := dragTrailEntries(result.Error); got != maxCenterDrags {
+		t.Errorf("error should trail %d drags, trails %d: %v", maxCenterDrags, got, result.Error)
 	}
 }
 
