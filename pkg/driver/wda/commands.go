@@ -627,6 +627,12 @@ func (d *Driver) centerElement(sel flow.Selector, direction string, settle time.
 	}
 
 	gain := 1.0
+	// trail records each drag for the error, the one place a failure's
+	// numbers reach the flow's report.
+	var trail []string
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf(format+" [drags: %s]", append(args, strings.Join(trail, "; "))...)
+	}
 	info = d.stabilizeFrame(sel, info)
 	for drags := 0; ; drags++ {
 		offset := axisCenter(info.Bounds) - screenCenter
@@ -634,7 +640,7 @@ func (d *Driver) centerElement(sel flow.Selector, direction string, settle time.
 			return info, nil
 		}
 		if drags == maxCenterDrags {
-			return nil, fmt.Errorf("still %.0fpt from the screen center after %d drags", offset, drags)
+			return nil, fail("still %.0fpt from the screen center after %d drags", offset, drags)
 		}
 		end := math.Max(0, math.Min(extent, screenCenter-offset/gain))
 		travel := screenCenter - end
@@ -648,14 +654,18 @@ func (d *Driver) centerElement(sel flow.Selector, direction string, settle time.
 		time.Sleep(settle)
 		next, err := d.findElement(sel, true, 2000)
 		if err != nil || next == nil {
-			return nil, fmt.Errorf("element lost after a centering drag: %v", err)
+			trail = append(trail, fmt.Sprintf("offset %.0f, drag %.0f at gain %.2f, element lost", offset, travel, gain))
+			return nil, fail("element lost after a centering drag: %v", err)
 		}
 		next = d.stabilizeFrame(sel, next)
 		moved := axisCenter(info.Bounds) - axisCenter(next.Bounds)
+		measured := moved / travel
+		trail = append(trail, fmt.Sprintf("offset %.0f, drag %.0f at gain %.2f, moved %.0f (gain %.2f)", offset, travel, gain, moved, measured))
+		logger.Info("[center %s] %s drag %d: %s", d.udid, selectorDesc(sel), drags+1, trail[len(trail)-1])
 		if math.Abs(moved) < 1 {
-			return nil, fmt.Errorf("content stopped %.0fpt from the screen center: the element sits at the end of its scroll range and cannot be centered (require visibilityPercentage instead)", offset)
+			return nil, fail("content stopped %.0fpt from the screen center: the element sits at the end of its scroll range and cannot be centered (require visibilityPercentage instead)", offset)
 		}
-		gain = moved / travel
+		gain = measured
 		info = next
 	}
 }
