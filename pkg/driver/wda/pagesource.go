@@ -28,13 +28,24 @@ type ParsedElement struct {
 	Depth            int
 }
 
+// hasTrait reports whether WDA's comma-separated traits list holds trait.
+func hasTrait(traits, trait string) bool {
+	for _, t := range strings.Split(traits, ",") {
+		if strings.TrimSpace(t) == trait {
+			return true
+		}
+	}
+	return false
+}
+
 // ParsePageSource parses iOS UI hierarchy XML into elements.
 // iOS WDA uses XCUIElement types with attributes:
 // - type: XCUIElementTypeButton, XCUIElementTypeTextField, etc.
 // - name: accessibility identifier
 // - label: accessibility label (visible text)
 // - value: current value
-// - enabled, visible, selected, focused: states
+// - enabled, visible, focused: states
+// - traits: UIAccessibilityTraits ("Selected, Button"), WDA's only selection
 // - x, y, width, height: bounds
 func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 	decoder := xml.NewDecoder(strings.NewReader(xmlData))
@@ -84,8 +95,8 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 						elem.Enabled = attr.Value == "true"
 					case "visible":
 						elem.Displayed = attr.Value == "true"
-					case "selected":
-						elem.Selected = attr.Value == "true"
+					case "traits":
+						elem.Selected = hasTrait(attr.Value, "Selected")
 					case "focused":
 						elem.Focused = attr.Value == "true"
 					case "placeholderValue":

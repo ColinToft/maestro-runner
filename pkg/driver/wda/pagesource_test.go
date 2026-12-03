@@ -18,7 +18,7 @@ const sampleIOSPageSource = `<?xml version="1.0" encoding="UTF-8"?>
         <XCUIElementTypeSecureTextField type="XCUIElementTypeSecureTextField" name="passwordField" label="Password" enabled="true" visible="true" x="50" y="260" width="290" height="44"/>
         <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" label="Welcome to the app" enabled="true" visible="true" x="50" y="320" width="290" height="30"/>
         <XCUIElementTypeButton type="XCUIElementTypeButton" name="settingsButton" label="Settings" enabled="false" visible="true" x="50" y="400" width="100" height="40"/>
-        <XCUIElementTypeSwitch type="XCUIElementTypeSwitch" name="notifySwitch" label="Notifications" enabled="true" visible="true" selected="true" x="250" y="400" width="60" height="40"/>
+        <XCUIElementTypeSwitch type="XCUIElementTypeSwitch" name="notifySwitch" label="Notifications" enabled="true" visible="true" traits="Selected, Button" x="250" y="400" width="60" height="40"/>
       </XCUIElementTypeOther>
     </XCUIElementTypeWindow>
   </XCUIElementTypeApplication>
@@ -549,7 +549,7 @@ func TestMatchesTextWithNewlines(t *testing.T) {
 func TestParsePageSourceWithElementAttributes(t *testing.T) {
 	xmlData := `<?xml version="1.0" encoding="UTF-8"?>
 <AppiumAUT>
-  <XCUIElementTypeTextField name="myField" label="My Field" value="Current Value" placeholderValue="Placeholder" enabled="true" visible="true" selected="false" focused="true" x="10" y="20" width="200" height="44"/>
+  <XCUIElementTypeTextField name="myField" label="My Field" value="Current Value" placeholderValue="Placeholder" enabled="true" visible="true" traits="" focused="true" x="10" y="20" width="200" height="44"/>
 </AppiumAUT>`
 
 	elements, err := ParsePageSource(xmlData)
@@ -585,6 +585,42 @@ func TestParsePageSourceWithElementAttributes(t *testing.T) {
 	}
 	if !elem.Focused {
 		t.Error("Expected focused=true")
+	}
+}
+
+// Selection is read from WDA's traits list, an exact token in any position;
+// a selected attribute (which WDA's source never emits) is not read.
+func TestParsePageSourceSelectedFromTraits(t *testing.T) {
+	cases := []struct {
+		attrs string
+		want  bool
+	}{
+		{`traits="Selected"`, true},
+		{`traits="Selected, Button"`, true},
+		{`traits="Button, Selected"`, true},
+		{`traits="PlaysSound, KeyboardKey, Selected"`, true},
+		{`traits=""`, false},
+		{`traits="Button"`, false},
+		{`traits="ToggleButton, Button"`, false},
+		{`traits="NotEnabled"`, false},
+		{`traits="Unselected"`, false},
+		{`traits="Selectedness"`, false},
+		{`traits="selected"`, false},
+		{``, false},
+		{`selected="true"`, false},
+	}
+	for _, c := range cases {
+		xmlData := `<AppiumAUT><XCUIElementTypeOther name="seg" enabled="true" x="0" y="0" width="10" height="10" ` + c.attrs + `/></AppiumAUT>`
+		elements, err := ParsePageSource(xmlData)
+		if err != nil {
+			t.Fatalf("%s: ParsePageSource failed: %v", c.attrs, err)
+		}
+		if len(elements) != 1 {
+			t.Fatalf("%s: expected 1 element, got %d", c.attrs, len(elements))
+		}
+		if elements[0].Selected != c.want {
+			t.Errorf("%s: Selected = %v, want %v", c.attrs, elements[0].Selected, c.want)
+		}
 	}
 }
 
