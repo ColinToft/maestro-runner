@@ -655,6 +655,8 @@ func (d *Driver) centerElement(sel flow.Selector, direction string, settle time.
 		if math.Abs(moved) < 1 {
 			return nil, fmt.Errorf("content stopped %.0fpt from the screen center: the element sits at the end of its scroll range and cannot be centered (require visibilityPercentage instead)", offset)
 		}
+		logger.Info("[center] drag %d: offset %.0fpt, drag %.0fpt at gain %.2f, moved %.0fpt -> gain %.2f, now %.0fpt off",
+			drags+1, offset, travel, gain, moved, moved/travel, axisCenter(next.Bounds)-screenCenter)
 		gain = moved / travel
 		info = next
 	}
