@@ -76,6 +76,39 @@ func TestParseAndroidPageSource(t *testing.T) {
 	}
 }
 
+// An iOS element's selection is read from WDA's traits list; a selected
+// attribute (which WDA's source never emits) is not read.
+func TestParseIOSPageSourceSelectedFromTraits(t *testing.T) {
+	cases := []struct {
+		attrs string
+		want  bool
+	}{
+		{`traits="Button, Selected"`, true},
+		{`traits="Button"`, false},
+		{``, false},
+		{`selected="true"`, false},
+	}
+	for _, c := range cases {
+		xml := `<AppiumAUT><XCUIElementTypeApplication type="XCUIElementTypeApplication" name="App" x="0" y="0" width="390" height="844"><XCUIElementTypeOther type="XCUIElementTypeOther" name="seg" enabled="true" x="0" y="0" width="10" height="10" ` + c.attrs + `/></XCUIElementTypeApplication></AppiumAUT>`
+		elements, platform, err := ParsePageSource(xml)
+		if err != nil || platform != "ios" {
+			t.Fatalf("%s: ParsePageSource = %q, %v", c.attrs, platform, err)
+		}
+		var seg *ParsedElement
+		for _, e := range elements {
+			if e.Name == "seg" {
+				seg = e
+			}
+		}
+		if seg == nil {
+			t.Fatalf("%s: element not parsed", c.attrs)
+		}
+		if seg.Selected != c.want {
+			t.Errorf("%s: Selected = %v, want %v", c.attrs, seg.Selected, c.want)
+		}
+	}
+}
+
 func TestParseIOSPageSource(t *testing.T) {
 	xml := `<?xml version="1.0" encoding="UTF-8"?>
 <AppiumAUT>

@@ -34,7 +34,8 @@ type ParsedElement struct {
 // - name: accessibility identifier
 // - label: accessibility label (visible text)
 // - value: current value
-// - enabled, visible, selected, focused: states
+// - enabled, visible, focused: states
+// - traits: UIAccessibilityTraits ("Selected, Button"), WDA's only selection
 // - x, y, width, height: bounds
 func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 	decoder := xml.NewDecoder(strings.NewReader(xmlData))
@@ -84,8 +85,8 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 						elem.Enabled = attr.Value == "true"
 					case "visible":
 						elem.Displayed = attr.Value == "true"
-					case "selected":
-						elem.Selected = attr.Value == "true"
+					case "traits":
+						elem.Selected = core.HasTrait(attr.Value, "Selected")
 					case "focused":
 						elem.Focused = attr.Value == "true"
 					case "placeholderValue":
