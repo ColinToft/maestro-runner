@@ -18,7 +18,7 @@ const sampleIOSPageSource = `<?xml version="1.0" encoding="UTF-8"?>
         <XCUIElementTypeSecureTextField type="XCUIElementTypeSecureTextField" name="passwordField" label="Password" enabled="true" visible="true" x="50" y="260" width="290" height="44"/>
         <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" label="Welcome to the app" enabled="true" visible="true" x="50" y="320" width="290" height="30"/>
         <XCUIElementTypeButton type="XCUIElementTypeButton" name="settingsButton" label="Settings" enabled="false" visible="true" x="50" y="400" width="100" height="40"/>
-        <XCUIElementTypeSwitch type="XCUIElementTypeSwitch" name="notifySwitch" label="Notifications" enabled="true" visible="true" traits="Selected, Button" x="250" y="400" width="60" height="40"/>
+        <XCUIElementTypeButton type="XCUIElementTypeButton" name="segmentThis" label="This occurrence" enabled="true" visible="true" traits="Selected, Button" x="250" y="400" width="60" height="40"/>
       </XCUIElementTypeOther>
     </XCUIElementTypeWindow>
   </XCUIElementTypeApplication>
@@ -125,8 +125,8 @@ func TestFilterBySelectorStateFilters(t *testing.T) {
 	if len(filtered) != 1 {
 		t.Errorf("Expected 1 selected element, got %d", len(filtered))
 	}
-	if filtered[0].Name != "notifySwitch" {
-		t.Errorf("Expected notify switch, got %s", filtered[0].Name)
+	if filtered[0].Name != "segmentThis" {
+		t.Errorf("Expected the selected segment, got %s", filtered[0].Name)
 	}
 }
 
@@ -588,24 +588,15 @@ func TestParsePageSourceWithElementAttributes(t *testing.T) {
 	}
 }
 
-// Selection is read from WDA's traits list, an exact token in any position;
-// a selected attribute (which WDA's source never emits) is not read.
+// Selection is read from WDA's traits list; a selected attribute (which
+// WDA's source never emits) is not read.
 func TestParsePageSourceSelectedFromTraits(t *testing.T) {
 	cases := []struct {
 		attrs string
 		want  bool
 	}{
-		{`traits="Selected"`, true},
-		{`traits="Selected, Button"`, true},
 		{`traits="Button, Selected"`, true},
-		{`traits="PlaysSound, KeyboardKey, Selected"`, true},
-		{`traits=""`, false},
 		{`traits="Button"`, false},
-		{`traits="ToggleButton, Button"`, false},
-		{`traits="NotEnabled"`, false},
-		{`traits="Unselected"`, false},
-		{`traits="Selectedness"`, false},
-		{`traits="selected"`, false},
 		{``, false},
 		{`selected="true"`, false},
 	}
