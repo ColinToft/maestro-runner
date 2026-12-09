@@ -2546,3 +2546,47 @@ func TestAppiumScrollUntilVisibleRespectsMaxScrolls(t *testing.T) {
 		t.Errorf("Expected exactly 3 scrolls (maxScrolls=3), got %d", scrollCount)
 	}
 }
+
+// A selector with more set fields never matches an element that satisfies only the first.
+func TestFindHonoursEverySelectorField(t *testing.T) {
+	server := mockAppiumServerForDriver()
+	defer server.Close()
+	f, tr := false, true
+
+	tests := []struct {
+		name  string
+		sel   flow.Selector
+		match bool
+	}{
+		{"id with another element's text", flow.Selector{ID: "loginBtn", Text: "Welcome"}, false},
+		{"id with wrong width", flow.Selector{ID: "loginBtn", Width: 999}, false},
+		{"id with wrong height", flow.Selector{ID: "loginBtn", Height: 999}, false},
+		{"id with wrong enabled", flow.Selector{ID: "loginBtn", Enabled: &f}, false},
+		{"text with another element's id", flow.Selector{Text: "Login", ID: "emailField"}, false},
+		{"text with wrong width", flow.Selector{Text: "Login", Width: 999}, false},
+		{"text with wrong enabled", flow.Selector{Text: "Disabled", Enabled: &tr}, false},
+		{"id and text of one element", flow.Selector{ID: "loginBtn", Text: "Login"}, true},
+		{"id and its size", flow.Selector{ID: "loginBtn", Width: 300, Height: 80}, true},
+		{"text and its state", flow.Selector{Text: "Disabled", Enabled: &f}, true},
+	}
+	finds := map[string]func(*Driver, flow.Selector) (*core.ElementInfo, error){
+		"findElementDirect": func(d *Driver, s flow.Selector) (*core.ElementInfo, error) { return d.findElementDirect(s) },
+		"findElementForTap": func(d *Driver, s flow.Selector) (*core.ElementInfo, error) {
+			return d.findElementForTap(s, 10*time.Millisecond)
+		},
+	}
+	for findName, find := range finds {
+		for _, platform := range []string{"android", "ios"} {
+			for _, tt := range tests {
+				t.Run(findName+"/"+platform+"/"+tt.name, func(t *testing.T) {
+					d := createTestAppiumDriver(server)
+					d.platform = platform
+					info, err := find(d, tt.sel)
+					if got := err == nil && info != nil; got != tt.match {
+						t.Errorf("match = %v (err %v), want %v", got, err, tt.match)
+					}
+				})
+			}
+		}
+	}
+}

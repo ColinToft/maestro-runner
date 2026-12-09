@@ -521,7 +521,7 @@ func (d *Driver) GetState() *core.StateSnapshot {
 }
 
 // readableFields are the selector fields devicelab matches: the native ones,
-// and the web ones its WebView path reads (browserSelectorTypeValue).
+// and the web ones its WebView path reads (webLookupKey).
 var readableFields = flow.SelectorFieldSet(
 	"text", "id", "css", "width", "height", "tolerance",
 	"enabled", "selected", "checked", "focused", "index",

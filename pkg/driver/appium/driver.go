@@ -350,13 +350,8 @@ func (d *Driver) findElement(sel flow.Selector, timeout time.Duration) (*core.El
 // findElementDirect finds element using Appium's native strategies.
 // Uses UiAutomator selectors for Android (fast) instead of page source parsing (slow).
 func (d *Driver) findElementDirect(sel flow.Selector) (*core.ElementInfo, error) {
-	// If selector has state filters, use page source (UiAutomator doesn't support these)
-	if sel.Enabled != nil || sel.Selected != nil || sel.Focused != nil || sel.Checked != nil {
-		return d.findElementByPageSource(sel)
-	}
-
 	// Try ID first
-	if sel.ID != "" {
+	if sel.ID != "" && setsOnly(sel, "id") {
 		if d.platform == "ios" {
 			if looksLikeRegex(sel.ID) {
 				// Use predicate string with MATCHES for regex patterns
@@ -389,7 +384,7 @@ func (d *Driver) findElementDirect(sel flow.Selector) (*core.ElementInfo, error)
 	}
 
 	// Try text using native platform strategies (fast)
-	if sel.Text != "" {
+	if sel.Text != "" && setsOnly(sel, "text") {
 		if d.platform == "ios" {
 			// iOS: use -ios predicate string (check label, name, and value to match page source behavior)
 			escaped := escapeIOSPredicateString(sel.Text)
@@ -447,6 +442,11 @@ func (d *Driver) findElementDirect(sel flow.Selector) (*core.ElementInfo, error)
 
 	// Fallback to page source parsing for complex selectors
 	return d.findElementByPageSource(sel)
+}
+
+// setsOnly reports whether sel sets no field but field, the one a native lookup checks.
+func setsOnly(sel flow.Selector, field string) bool {
+	return flow.CheckUnsupportedFields(&sel, flow.SelectorFieldSet(field)) == nil
 }
 
 // escapeUIAutomatorString escapes only double quotes for UiAutomator string.
@@ -553,14 +553,14 @@ func (d *Driver) findElementForTap(sel flow.Selector, timeout time.Duration) (*c
 		var info *core.ElementInfo
 		var err error
 
-		if sel.Text != "" && d.platform == "ios" {
+		if sel.Text != "" && setsOnly(sel, "text") && d.platform == "ios" {
 			// iOS: exact match first, then page source with clickable prioritization
 			info, err = d.findElementForTapIOS(sel)
-		} else if sel.Text != "" && d.platform != "ios" {
+		} else if sel.Text != "" && setsOnly(sel, "text") && d.platform != "ios" {
 			// Android: clickable-first approach via UiAutomator
 			info, err = d.findElementForTapDirect(sel)
 		} else {
-			// ID-based selectors: standard approach
+			// Every other selector: standard approach
 			info, err = d.findElementDirect(sel)
 		}
 
