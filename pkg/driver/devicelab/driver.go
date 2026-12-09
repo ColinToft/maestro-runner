@@ -7,6 +7,7 @@ package devicelab
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -520,9 +521,9 @@ func (d *Driver) GetState() *core.StateSnapshot {
 	return state
 }
 
-// readableFields are the fields the native path reads on a selector with no main field.
+// readableFields are the fields the page source reads on a selector with no main field; it reads checked as selected.
 var readableFields = flow.SelectorFieldSet(
-	"width", "height", "tolerance", "enabled", "selected", "checked", "focused", "index",
+	"width", "height", "tolerance", "enabled", "selected", "focused", "index",
 	"childOf", "below", "above", "leftOf", "rightOf",
 	"containsChild", "containsDescendants", "insideOf",
 )
@@ -532,13 +533,22 @@ var webMainFields = []string{
 	"css", "testId", "name", "placeholder", "href", "alt", "title", "role", "id", "text", "textContains", "textRegex",
 }
 
-// UnreadableFields implements core.Driver. A WebView may connect at any find,
-// and its finder reads only the one main field it picks, so beside a main
-// field every other field is unread; without one, the native set applies.
+// UnreadableFields implements core.Driver: beside a main field every other
+// field is unread, since findWebOnce, which reads only the main field it
+// picks, may answer any such selector (a relative one natively only through
+// inputText's re-find); without one, fields outside readableFields and what
+// flow.RelativeResolverIgnores names.
 func (d *Driver) UnreadableFields(sel flow.Selector) []string {
 	main := flow.FirstSet(sel, webMainFields)
 	if main == "" {
-		return flow.FieldsOutside(sel, readableFields)
+		relative := flow.RelativeResolverIgnores(sel)
+		var unread []string
+		for _, name := range flow.SetFields(sel) {
+			if !readableFields[name] || slices.Contains(relative, name) {
+				unread = append(unread, name)
+			}
+		}
+		return unread
 	}
 	var unread []string
 	for _, name := range flow.SetFields(sel) {

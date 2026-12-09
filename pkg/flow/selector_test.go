@@ -1,8 +1,8 @@
 package flow
 
 import (
-	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -1105,19 +1105,14 @@ func TestExtractSelectors(t *testing.T) {
 			expected: 1,
 		},
 		{
-			name:     "AssertConditionStep with visible",
-			step:     &AssertConditionStep{Condition: Condition{Visible: &Selector{Text: "OK"}}},
-			expected: 1,
-		},
-		{
-			name:     "AssertConditionStep with both",
+			name:     "AssertConditionStep: its condition is StepConditions'",
 			step:     &AssertConditionStep{Condition: Condition{Visible: &Selector{Text: "OK"}, NotVisible: &Selector{Text: "Error"}}},
-			expected: 2,
+			expected: 0,
 		},
 		{
-			name:     "RepeatStep with both in while",
+			name:     "RepeatStep: its while is StepConditions'",
 			step:     &RepeatStep{While: Condition{Visible: &Selector{Text: "More"}, NotVisible: &Selector{Text: "End"}}},
-			expected: 2,
+			expected: 0,
 		},
 		{
 			name:     "RepeatStep without while",
@@ -1175,9 +1170,43 @@ func TestUnsupportedFieldsError(t *testing.T) {
 		if (err != nil) != c.refused {
 			t.Errorf("%s: refused = %v, want %v (%v)", c.name, err != nil, c.refused, err)
 		}
-		var refusal *UnreadableFieldsError
-		if err != nil && !errors.As(err, &refusal) {
-			t.Errorf("%s: error %T is not an *UnreadableFieldsError", c.name, err)
+		if err != nil && !strings.Contains(err.Error(), "cannot read") {
+			t.Errorf("%s: error %q does not say what it cannot read", c.name, err)
+		}
+	}
+}
+
+// An index may be non-zero unless it is empty or a literal zero; a variable may be anything.
+func TestIndexMayBeNonZero(t *testing.T) {
+	for index, want := range map[string]bool{"": false, "0": false, "00": false, "1": true, "-1": true, "${i}": true, "x": true} {
+		if got := (&Selector{Index: index}).IndexMayBeNonZero(); got != want {
+			t.Errorf("IndexMayBeNonZero(%q) = %v, want %v", index, got, want)
+		}
+	}
+}
+
+// The native relative resolvers apply one anchor, the first in their order,
+// and read states only when text, id or size picks the candidates.
+func TestRelativeResolverIgnores(t *testing.T) {
+	yes := true
+	a := &Selector{Text: "a"}
+	cases := []struct {
+		name string
+		sel  Selector
+		want []string
+	}{
+		{"not relative", Selector{Enabled: &yes, Text: "x"}, nil},
+		{"one anchor with text and a state", Selector{Text: "x", Enabled: &yes, Below: a}, nil},
+		{"one anchor with a size and a state", Selector{Width: 5, Checked: &yes, Below: a}, nil},
+		{"states beside an anchor alone", Selector{Enabled: &yes, Focused: &yes, Below: a}, []string{"enabled", "focused"}},
+		{"state beside containsDescendants alone", Selector{Selected: &yes, ContainsDescendants: []*Selector{a}}, []string{"selected"}},
+		{"below and above", Selector{Text: "x", Below: a, Above: a}, []string{"above"}},
+		{"childOf picked after rightOf", Selector{Text: "x", ChildOf: a, RightOf: a}, []string{"childOf"}},
+		{"containsDescendants is applied beside an anchor", Selector{Text: "x", InsideOf: a, ContainsDescendants: []*Selector{a}}, nil},
+	}
+	for _, c := range cases {
+		if got := RelativeResolverIgnores(c.sel); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: RelativeResolverIgnores = %v, want %v", c.name, got, c.want)
 		}
 	}
 }

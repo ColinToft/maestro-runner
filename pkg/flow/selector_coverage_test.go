@@ -51,8 +51,8 @@ func selectorFieldsInStepGo(t *testing.T) []string {
 	return out
 }
 
-// Every selector a step carries must be in ExtractSelectors: variable
-// expansion and the unsupported-selector warning both read only that list.
+// Every selector a step carries is in ExtractSelectors, or in StepConditions
+// for a condition: variable expansion and the refusal read only those lists.
 func TestExtractSelectors_CoversEverySelectorField(t *testing.T) {
 	sel := func() *Selector { return &Selector{ID: "x"} }
 	// Each case builds a step with that field set and returns the selectors
@@ -98,10 +98,6 @@ func TestExtractSelectors_CoversEverySelectorField(t *testing.T) {
 			s := &AssertNotVisibleStep{}
 			return s, []*Selector{&s.Selector}
 		},
-		"AssertConditionStep.Condition": func() (Step, []*Selector) {
-			s := &AssertConditionStep{Condition: Condition{Visible: sel(), NotVisible: sel()}}
-			return s, []*Selector{s.Condition.Visible, s.Condition.NotVisible}
-		},
 		"WaitUntilStep.Visible": func() (Step, []*Selector) {
 			s := &WaitUntilStep{Visible: sel()}
 			return s, []*Selector{s.Visible}
@@ -109,10 +105,6 @@ func TestExtractSelectors_CoversEverySelectorField(t *testing.T) {
 		"WaitUntilStep.NotVisible": func() (Step, []*Selector) {
 			s := &WaitUntilStep{NotVisible: sel()}
 			return s, []*Selector{s.NotVisible}
-		},
-		"RunFlowStep.When": func() (Step, []*Selector) {
-			s := &RunFlowStep{When: &Condition{Visible: sel(), NotVisible: sel()}}
-			return s, []*Selector{s.When.Visible, s.When.NotVisible}
 		},
 		"UploadFileStep.Selector": func() (Step, []*Selector) {
 			s := &UploadFileStep{}
@@ -123,12 +115,23 @@ func TestExtractSelectors_CoversEverySelectorField(t *testing.T) {
 			return s, []*Selector{s.CropOn}
 		},
 	}
+	conditions := map[string]func() (Step, *Condition){
+		"AssertConditionStep.Condition": func() (Step, *Condition) { s := &AssertConditionStep{}; return s, &s.Condition },
+		"RunFlowStep.When":              func() (Step, *Condition) { s := &RunFlowStep{When: &Condition{}}; return s, s.When },
+		"RepeatStep.While":              func() (Step, *Condition) { s := &RepeatStep{}; return s, &s.While },
+	}
 	exempt := map[string]string{
-		"SwipeStep.From":   "the parser folds it into SwipeStep.Selector",
-		"RepeatStep.While": "re-evaluated every iteration, so it must not be expanded once in place",
+		"SwipeStep.From": "the parser folds it into SwipeStep.Selector",
 	}
 
 	for _, field := range selectorFieldsInStepGo(t) {
+		if build, ok := conditions[field]; ok {
+			step, want := build()
+			if got := StepConditions(step); len(got) != 1 || got[0] != want {
+				t.Errorf("%s: StepConditions(%T) = %v, want only it", field, step, got)
+			}
+			continue
+		}
 		build, ok := covered[field]
 		if !ok {
 			if _, ok := exempt[field]; !ok {

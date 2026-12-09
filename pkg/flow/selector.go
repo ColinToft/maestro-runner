@@ -3,6 +3,7 @@ package flow
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -232,6 +233,12 @@ func (s *Selector) HasNonZeroIndex() bool {
 	return err == nil && idx != 0
 }
 
+// IndexMayBeNonZero reports whether the index as written may be non-zero once expanded: anything but empty or a literal zero.
+func (s *Selector) IndexMayBeNonZero() bool {
+	idx, err := strconv.Atoi(s.Index)
+	return s.Index != "" && (err != nil || idx != 0)
+}
+
 // EffectiveNth returns the integer index to use when picking among multiple
 // matches, unifying the mobile-style `index` (string) and web-style `nth`
 // (int) selectors. When both are set, `nth` wins (it's already typed and was
@@ -398,6 +405,28 @@ func FieldsOutside(sel Selector, readable map[string]bool) []string {
 	return outside
 }
 
+// relativeAnchorFields are the anchors the native relative resolvers pick one of, in their order.
+var relativeAnchorFields = []string{"below", "above", "leftOf", "rightOf", "childOf", "containsChild", "insideOf"}
+
+// RelativeResolverIgnores returns the fields of a relative sel that the native
+// page-source resolvers ignore: every anchor but the one they pick, and the
+// states when no text, id or size picks the candidates.
+func RelativeResolverIgnores(sel Selector) []string {
+	if !sel.HasRelativeSelector() {
+		return nil
+	}
+	anchor := FirstSet(sel, relativeAnchorFields)
+	statesRead := sel.Text != "" || sel.ID != "" || sel.Width > 0 || sel.Height > 0
+	var ignored []string
+	for _, name := range SetFields(sel) {
+		isState := name == "enabled" || name == "selected" || name == "checked" || name == "focused"
+		if (slices.Contains(relativeAnchorFields, name) && name != anchor) || (isState && !statesRead) {
+			ignored = append(ignored, name)
+		}
+	}
+	return ignored
+}
+
 // FirstSet returns the first field in order that sel sets, or "" if it sets none of them.
 func FirstSet(sel Selector, order []string) string {
 	set := SetFields(sel)
@@ -436,35 +465,21 @@ func CheckUnsupportedFields(sel *Selector, unreadable func(Selector) []string) [
 	return unsupported
 }
 
-// UnreadableFieldsError refuses a step whose selector sets fields the driver
-// cannot read. It is never forgiven: not by optional:, not in a hook.
-type UnreadableFieldsError struct {
-	Selector string
-	Fields   []string
-}
-
-func (e *UnreadableFieldsError) Error() string {
-	return fmt.Sprintf("selector %s uses %s, which this driver cannot read", e.Selector, strings.Join(e.Fields, ", "))
-}
-
 // UnsupportedFieldsError is the one refusal for a step whose selectors set a
 // field that unreadable reports: such a step would otherwise run with that field
 // ignored and check less than it states. A condition that ruledOut excludes
 // (its platform: names another platform) never reads its selectors, so they
 // are not refused. Nil when the step may run.
 func UnsupportedFieldsError(step Step, unreadable func(Selector) []string, ruledOut func(Condition) bool) error {
-	skip := map[*Selector]bool{}
+	sels := ExtractSelectors(step)
 	for _, c := range StepConditions(step) {
-		if ruledOut(*c) {
-			skip[c.Visible], skip[c.NotVisible] = true, true
+		if !ruledOut(*c) {
+			sels = append(sels, c.Visible, c.NotVisible)
 		}
 	}
-	for _, sel := range ExtractSelectors(step) {
-		if skip[sel] {
-			continue
-		}
+	for _, sel := range sels {
 		if fields := CheckUnsupportedFields(sel, unreadable); len(fields) > 0 {
-			return &UnreadableFieldsError{Selector: sel.Describe(), Fields: fields}
+			return fmt.Errorf("selector %s uses %s, which this driver cannot read", sel.Describe(), strings.Join(fields, ", "))
 		}
 	}
 	return nil
@@ -485,60 +500,62 @@ func StepConditions(step Step) []*Condition {
 	return nil
 }
 
-// ExtractSelectors returns every selector a step carries, the one list that
-// variable expansion and the unsupported-field refusal both read. Relative
-// selectors nested inside them are left to the reader. Returns nil for steps
-// without selectors.
-func ExtractSelectors(step Step) []*Selector {
-	var selectors []*Selector
+// CopyStep returns a shallow copy of step, which must be a pointer to a struct.
+func CopyStep(step Step) Step {
+	v := reflect.ValueOf(step).Elem()
+	c := reflect.New(v.Type())
+	c.Elem().Set(v)
+	return c.Interface().(Step)
+}
 
-	addSel := func(s *Selector) {
-		if s == nil {
-			return
+// ReplaceSelectors sets each selector step itself carries to f of it, the one
+// list of a step's own selectors; a condition's selectors are StepConditions'.
+func ReplaceSelectors(step Step, f func(*Selector) *Selector) {
+	ptr := func(p **Selector) {
+		if *p != nil {
+			*p = f(*p)
 		}
-		selectors = append(selectors, s)
 	}
-
+	val := func(v *Selector) { *v = *f(v) }
 	switch s := step.(type) {
 	case *TapOnStep:
-		addSel(&s.Selector)
+		val(&s.Selector)
 	case *DoubleTapOnStep:
-		addSel(&s.Selector)
+		val(&s.Selector)
 	case *LongPressOnStep:
-		addSel(&s.Selector)
+		val(&s.Selector)
 	case *SwipeStep:
 		// From is not listed: the parser folds it into Selector.
-		addSel(s.Selector)
-		addSel(s.To)
+		ptr(&s.Selector)
+		ptr(&s.To)
 	case *ScrollUntilVisibleStep:
-		addSel(&s.Element)
+		val(&s.Element)
 	case *InputTextStep:
-		addSel(&s.Selector)
+		val(&s.Selector)
 	case *CopyTextFromStep:
-		addSel(&s.Selector)
+		val(&s.Selector)
 	case *AssertVisibleStep:
-		addSel(&s.Selector)
+		val(&s.Selector)
 	case *AssertNotVisibleStep:
-		addSel(&s.Selector)
-	case *AssertConditionStep:
-		addSel(s.Condition.Visible)
-		addSel(s.Condition.NotVisible)
+		val(&s.Selector)
 	case *WaitUntilStep:
-		addSel(s.Visible)
-		addSel(s.NotVisible)
+		ptr(&s.Visible)
+		ptr(&s.NotVisible)
 	case *UploadFileStep:
-		addSel(&s.Selector)
+		val(&s.Selector)
 	case *TakeScreenshotStep:
-		addSel(s.CropOn)
-	case *RunFlowStep:
-		if s.When != nil {
-			addSel(s.When.Visible)
-			addSel(s.When.NotVisible)
-		}
-	case *RepeatStep:
-		addSel(s.While.Visible)
-		addSel(s.While.NotVisible)
+		ptr(&s.CropOn)
 	}
+}
 
+// ExtractSelectors returns the selectors step itself carries, those
+// ReplaceSelectors lists. Relative selectors nested inside them are left to the
+// reader. Returns nil for steps without selectors.
+func ExtractSelectors(step Step) []*Selector {
+	var selectors []*Selector
+	ReplaceSelectors(step, func(s *Selector) *Selector {
+		selectors = append(selectors, s)
+		return s
+	})
 	return selectors
 }

@@ -234,10 +234,15 @@ func (se *ScriptEngine) EvalCondition(script string) (bool, error) {
 
 // ResolvePath resolves a relative path against the flow directory.
 func (se *ScriptEngine) ResolvePath(path string) string {
-	if filepath.IsAbs(path) || se.flowDir == "" {
+	return resolveFlowPath(se.flowDir, path)
+}
+
+// resolveFlowPath resolves path against dir, the directory of the flow that names it.
+func resolveFlowPath(dir, path string) string {
+	if filepath.IsAbs(path) || dir == "" {
 		return path
 	}
-	return filepath.Join(se.flowDir, path)
+	return filepath.Join(dir, path)
 }
 
 // ============================================
@@ -540,20 +545,12 @@ func (se *ScriptEngine) ParseInt(s string, defaultVal int) int {
 	return defaultVal
 }
 
-// ExpandStep expands variables in all string fields of a step.
-// Note: This modifies the step in place. For steps used in loops,
-// the parser creates fresh instances each iteration.
-func (se *ScriptEngine) ExpandStep(step flow.Step) {
-	// A condition's selectors are expanded each time it is evaluated, not here.
-	inCondition := map[*flow.Selector]bool{}
-	for _, c := range flow.StepConditions(step) {
-		inCondition[c.Visible], inCondition[c.NotVisible] = true, true
-	}
-	for _, sel := range flow.ExtractSelectors(step) {
-		if !inCondition[sel] {
-			*sel = *se.expandSelector(sel)
-		}
-	}
+// ExpandStep returns a copy of step with its variables expanded; step itself
+// is never changed, so a step run again reads the variables as they are then.
+// A condition's selectors are expanded at each evaluation instead.
+func (se *ScriptEngine) ExpandStep(step flow.Step) flow.Step {
+	step = flow.CopyStep(step)
+	flow.ReplaceSelectors(step, se.expandSelector)
 	switch s := step.(type) {
 	case *flow.InputTextStep:
 		s.Text = se.ExpandVariables(s.Text)
@@ -569,14 +566,17 @@ func (se *ScriptEngine) ExpandStep(step flow.Step) {
 		}
 	case *flow.LaunchAppStep:
 		s.AppID = se.ExpandVariables(s.AppID)
-		for k, v := range s.Arguments {
-			if str, ok := v.(string); ok {
-				s.Arguments[k] = se.ExpandVariables(str)
+		if s.Arguments != nil {
+			args := make(map[string]any, len(s.Arguments))
+			for k, v := range s.Arguments {
+				if str, ok := v.(string); ok {
+					v = se.ExpandVariables(str)
+				}
+				args[k] = v
 			}
+			s.Arguments = args
 		}
-		for k, v := range s.Environment {
-			s.Environment[k] = se.ExpandVariables(v)
-		}
+		s.Environment = se.expandMap(s.Environment)
 	case *flow.StopAppStep:
 		s.AppID = se.ExpandVariables(s.AppID)
 	case *flow.KillAppStep:
@@ -591,17 +591,28 @@ func (se *ScriptEngine) ExpandStep(step flow.Step) {
 		s.File = se.ExpandVariables(s.File)
 		s.ElseFile = se.ExpandVariables(s.ElseFile)
 		if s.When != nil {
-			if s.When.Script != "" {
-				s.When.Script = se.ExpandVariables(s.When.Script)
-			}
-			if s.When.Platform != "" {
-				s.When.Platform = se.ExpandVariables(s.When.Platform)
-			}
+			when := *s.When
+			when.Script = se.ExpandVariables(when.Script)
+			when.Platform = se.ExpandVariables(when.Platform)
+			s.When = &when
 		}
-		for k, v := range s.Env {
-			s.Env[k] = se.ExpandVariables(v)
-		}
+		s.Env = se.expandMap(s.Env)
+	case *flow.RetryStep:
+		s.File = se.ExpandVariables(s.File)
 	}
+	return step
+}
+
+// expandMap returns a copy of m with its values expanded; nil stays nil.
+func (se *ScriptEngine) expandMap(m map[string]string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = se.ExpandVariables(v)
+	}
+	return out
 }
 
 // expandCondition returns a copy of cond whose selectors read the variables as they are now.

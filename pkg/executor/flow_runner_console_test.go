@@ -156,42 +156,36 @@ func (d *orderRecordingDriver) ConsoleLogReport() []report.ConsoleLog {
 
 func (d *orderRecordingDriver) ClearConsoleLogReport() { d.logs = nil }
 
-// The console is read, and failOnConsoleError judged, before onFlowComplete
-// runs; a refusal in onFlowComplete then fails a flow that has not failed.
+// The console is read, and failOnConsoleError judged, before onFlowComplete runs.
 func TestOnFlowCompleteRunsAfterTheConsoleIsRead(t *testing.T) {
-	yes := true
 	jsError := report.ConsoleLog{Level: "error", Message: "boom"}
 	cases := []struct {
 		name          string
 		mainLogsError bool
-		cleanupRefuse bool
 		wantStatus    report.Status
 		wantError     string
 	}{
-		{"cleanup's console error is not read", false, false, report.StatusPassed, ""},
-		{"console error wins over a later refusal", true, true, report.StatusFailed, "failOnConsoleError"},
-		{"refusal fails a clean flow", false, true, report.StatusFailed, "onFlowComplete failed"},
+		{"cleanup's console error is not read", false, report.StatusPassed, ""},
+		{"main step's console error fails the flow", true, report.StatusFailed, "failOnConsoleError"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			var events []string
-			main := &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}}
-			cleanup := flow.Step(&flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}})
-			if c.cleanupRefuse {
-				cleanup = &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: flow.Selector{ID: "a", Checked: &yes}}
-			}
+			main := &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack, StepLabel: "main"}}
+			cleanup := &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack, StepLabel: "cleanup"}}
 			driver := &orderRecordingDriver{events: &events}
-			driver.readable = flow.SelectorFieldSet("id")
 			driver.executeFunc = func(step flow.Step) *core.CommandResult {
-				switch step {
-				case main:
+				switch step.Label() {
+				case "main":
 					events = append(events, "main")
 					if c.mainLogsError {
 						driver.logs = append(driver.logs, jsError)
 					}
-				default:
+				case "cleanup":
 					events = append(events, "cleanup")
 					driver.logs = append(driver.logs, jsError)
+				default:
+					t.Fatalf("unexpected step %s", step.Describe())
 				}
 				return &core.CommandResult{Success: true}
 			}
@@ -204,11 +198,7 @@ func TestOnFlowCompleteRunsAfterTheConsoleIsRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Run() error = %v", err)
 			}
-			want := []string{"main", "console", "cleanup"}
-			if c.cleanupRefuse {
-				want = []string{"main", "console"}
-			}
-			if !reflect.DeepEqual(events, want) {
+			if want := []string{"main", "console", "cleanup"}; !reflect.DeepEqual(events, want) {
 				t.Errorf("events = %v, want %v", events, want)
 			}
 			fr := result.FlowResults[0]

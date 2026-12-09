@@ -90,3 +90,33 @@ func TestWhileSelectorReadsVariablesAtEachCheck(t *testing.T) {
 		t.Errorf("while selector rewritten to %q", loop.While.Visible.ID)
 	}
 }
+
+// A step in a repeat body reads its variables afresh each iteration, and the written step keeps its variables.
+func TestRepeatBodyReadsVariablesEachIteration(t *testing.T) {
+	var tapped []string
+	driver := &mockDriver{executeFunc: func(step flow.Step) *core.CommandResult {
+		if s, ok := step.(*flow.TapOnStep); ok {
+			tapped = append(tapped, s.Selector.ID, s.Selector.Below.Text)
+		}
+		return &core.CommandResult{Success: true}
+	}}
+	eval := func(script string) flow.Step {
+		return &flow.EvalScriptStep{BaseStep: flow.BaseStep{StepType: flow.StepEvalScript}, Script: script}
+	}
+	tap := &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: flow.Selector{ID: "row-${output.i}", Below: &flow.Selector{Text: "${output.i}"}}}
+	inner := &flow.RunFlowStep{BaseStep: flow.BaseStep{StepType: flow.StepRunFlow}, Steps: []flow.Step{tap}}
+	loop := &flow.RepeatStep{
+		BaseStep: flow.BaseStep{StepType: flow.StepRepeat},
+		Times:    "3",
+		Steps:    []flow.Step{eval("output.i = output.i + 1"), inner},
+	}
+	if r := runSteps(t, driver, eval("output.i = 0"), loop); r.Status != report.StatusPassed {
+		t.Fatalf("Status = %v (%s), want passed", r.Status, r.Error)
+	}
+	if want := []string{"row-1", "1", "row-2", "2", "row-3", "3"}; !reflect.DeepEqual(tapped, want) {
+		t.Errorf("tapped %v, want %v", tapped, want)
+	}
+	if tap.Selector.ID != "row-${output.i}" || tap.Selector.Below.Text != "${output.i}" {
+		t.Errorf("body step rewritten to %+v", tap.Selector)
+	}
+}

@@ -975,7 +975,7 @@ func TestScriptEngine_ExpandStep_InputTextStep(t *testing.T) {
 		Selector: flow.Selector{Text: "${USERNAME}", ID: "input_${USERNAME}"},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Text != "Hello john" {
 		t.Errorf("Text = %q, want %q", step.Text, "Hello john")
@@ -999,7 +999,7 @@ func TestScriptEngine_ExpandStep_ScrollUntilVisibleDirection(t *testing.T) {
 		Direction: "${DIR}",
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Direction != "UP" {
 		t.Errorf("Direction = %q, want %q", step.Direction, "UP")
@@ -1030,7 +1030,7 @@ func TestScriptEngine_ExpandStep_SetAirplaneModeInterpolation(t *testing.T) {
 			se.SetVariable("OFFLINE", tc.offlineVar)
 			step := &flow.SetAirplaneModeStep{EnabledRaw: "${OFFLINE}"}
 
-			se.ExpandStep(step)
+			step = expand(se, step)
 
 			if step.Enabled != tc.want {
 				t.Errorf("OFFLINE=%q → Enabled=%v, want %v", tc.offlineVar, step.Enabled, tc.want)
@@ -1055,7 +1055,7 @@ func TestScriptEngine_ExpandStep_SwipeFromAndTo(t *testing.T) {
 		To:       &flow.Selector{ID: "^${TO}$", Text: "${TO}"},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Selector.ID != "^row-a$" {
 		t.Errorf("Selector.ID = %q, want %q", step.Selector.ID, "^row-a$")
@@ -1080,7 +1080,7 @@ func TestScriptEngine_ExpandStep_SwipeToRelativeSelector(t *testing.T) {
 		To:       &flow.Selector{Text: "Deep work", ChildOf: &flow.Selector{ID: "day-${DAY}"}},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.To.ChildOf.ID != "day-tomorrow" {
 		t.Errorf("To.ChildOf.ID = %q, want %q", step.To.ChildOf.ID, "day-tomorrow")
@@ -1107,7 +1107,7 @@ func TestScriptEngine_ExpandStep_ParsedElementSwipe(t *testing.T) {
 	se.SetVariable("TO_ID", "^row-b$")
 
 	step := f.Steps[0].(*flow.SwipeStep)
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Selector.ID != "^row-a$" || step.To.ID != "^row-b$" {
 		t.Errorf("from/to = %q/%q, want %q/%q", step.Selector.ID, step.To.ID, "^row-a$", "^row-b$")
@@ -1120,11 +1120,8 @@ func TestScriptEngine_ExpandStep_EverySelectorInTheList(t *testing.T) {
 	defer se.Close()
 	se.SetVariable("X", "row-a")
 
-	upload := &flow.UploadFileStep{Selector: flow.Selector{ID: "${X}"}}
-	shot := &flow.TakeScreenshotStep{CropOn: &flow.Selector{ID: "${X}"}}
-	for _, step := range []flow.Step{upload, shot} {
-		se.ExpandStep(step)
-	}
+	upload := expand(se, &flow.UploadFileStep{Selector: flow.Selector{ID: "${X}"}})
+	shot := expand(se, &flow.TakeScreenshotStep{CropOn: &flow.Selector{ID: "${X}"}})
 
 	for name, got := range map[string]string{
 		"uploadFile":     upload.Selector.ID,
@@ -1132,6 +1129,49 @@ func TestScriptEngine_ExpandStep_EverySelectorInTheList(t *testing.T) {
 	} {
 		if got != "row-a" {
 			t.Errorf("%s ID = %q, want %q", name, got, "row-a")
+		}
+	}
+}
+
+// expand returns ExpandStep's copy of step as step's own type.
+func expand[T flow.Step](se *ScriptEngine, step T) T { return se.ExpandStep(step).(T) }
+
+// ExpandStep returns an expanded copy and never changes the step it is given,
+// its selectors, conditions and maps included.
+func TestExpandStepNeverChangesItsArgument(t *testing.T) {
+	src := []byte(`appId: x
+---
+- tapOn: {id: "${X}", below: {text: "${X}"}}
+- inputText: "${X}"
+- swipe: {from: {id: "${X}"}, to: {id: "${X}"}}
+- swipe: {direction: "${X}"}
+- extendedWaitUntil: {visible: {id: "${X}"}, notVisible: {id: "${X}"}}
+- takeScreenshot: {path: shot, cropOn: {id: "${X}"}}
+- launchApp: {appId: "${X}", arguments: {a: "${X}"}, environment: {E: "${X}"}}
+- runFlow: {when: {visible: {id: "${X}"}, true: "${X}", platform: "${X}"}, env: {E: "${X}"}, commands: [{tapOn: "${X}"}]}
+- repeat: {while: {visible: {id: "${X}"}}, commands: [{tapOn: "${X}"}]}
+- retry: {file: "${X}.yaml"}
+- assertTrue: "${X}"
+- openLink: "${X}"
+- pressKey: "${X}"
+`)
+	parse := func() []flow.Step {
+		f, err := flow.Parse(src, "f.yaml")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		return f.Steps
+	}
+	se := NewScriptEngine()
+	defer se.Close()
+	se.SetVariable("X", "one")
+	steps, written := parse(), parse()
+	for i, step := range steps {
+		if got := se.ExpandStep(step); got == step {
+			t.Errorf("%s: ExpandStep returned its argument, not a copy", step.Type())
+		}
+		if !reflect.DeepEqual(step, written[i]) {
+			t.Errorf("%s: ExpandStep changed its argument to %+v", step.Type(), step)
 		}
 	}
 }
@@ -1152,7 +1192,7 @@ func TestConditionSelectorsExpandAtEachEvaluation(t *testing.T) {
 	}
 	se.SetVariable("X", "one")
 	for _, step := range steps {
-		se.ExpandStep(step)
+		step = expand(se, step)
 		for _, c := range flow.StepConditions(step) {
 			if c.Visible.ID != "${X}" || c.Visible.Below.Text != "${X}" || c.NotVisible.ID != "${X}" {
 				t.Errorf("%s: ExpandStep changed its condition to %+v", step.Type(), c)
@@ -1203,7 +1243,7 @@ func TestScriptEngine_ExpandStep_TapOnStep(t *testing.T) {
 		Selector: flow.Selector{Text: "${BUTTON}"},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Selector.Text != "Login" {
 		t.Errorf("Selector.Text = %q, want %q", step.Selector.Text, "Login")
@@ -1220,7 +1260,7 @@ func TestScriptEngine_ExpandStep_DoubleTapOnStep(t *testing.T) {
 		Selector: flow.Selector{Text: "${ELEM}"},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Selector.Text != "icon" {
 		t.Errorf("Selector.Text = %q, want %q", step.Selector.Text, "icon")
@@ -1237,7 +1277,7 @@ func TestScriptEngine_ExpandStep_LongPressOnStep(t *testing.T) {
 		Selector: flow.Selector{Text: "${ITEM}"},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Selector.Text != "Delete" {
 		t.Errorf("Selector.Text = %q, want %q", step.Selector.Text, "Delete")
@@ -1254,7 +1294,7 @@ func TestScriptEngine_ExpandStep_AssertVisibleStep(t *testing.T) {
 		Selector: flow.Selector{Text: "${LABEL}"},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Selector.Text != "Welcome" {
 		t.Errorf("Selector.Text = %q, want %q", step.Selector.Text, "Welcome")
@@ -1271,7 +1311,7 @@ func TestScriptEngine_ExpandStep_AssertNotVisibleStep(t *testing.T) {
 		Selector: flow.Selector{Text: "${MSG}"},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Selector.Text != "Error" {
 		t.Errorf("Selector.Text = %q, want %q", step.Selector.Text, "Error")
@@ -1288,7 +1328,7 @@ func TestScriptEngine_ExpandStep_LaunchAppStep(t *testing.T) {
 		AppID: "${APP_ID}",
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.AppID != "com.example.app" {
 		t.Errorf("AppID = %q, want %q", step.AppID, "com.example.app")
@@ -1311,7 +1351,7 @@ func TestScriptEngine_ExpandStep_LaunchAppStep_Arguments(t *testing.T) {
 		},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Arguments["auth_token"] != "abc123" {
 		t.Errorf("Arguments[auth_token] = %v, want %q", step.Arguments["auth_token"], "abc123")
@@ -1339,7 +1379,7 @@ func TestScriptEngine_ExpandStep_LaunchAppStep_Environment(t *testing.T) {
 		},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Environment["API_URL"] != "https://api.example.com/v1" {
 		t.Errorf("Environment[API_URL] = %q, want %q", step.Environment["API_URL"], "https://api.example.com/v1")
@@ -1359,7 +1399,7 @@ func TestScriptEngine_ExpandStep_StopAppStep(t *testing.T) {
 		AppID: "${APP_ID}",
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.AppID != "com.example.app" {
 		t.Errorf("AppID = %q, want %q", step.AppID, "com.example.app")
@@ -1376,7 +1416,7 @@ func TestScriptEngine_ExpandStep_KillAppStep(t *testing.T) {
 		AppID: "${APP_ID}",
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.AppID != "com.example.app" {
 		t.Errorf("AppID = %q, want %q", step.AppID, "com.example.app")
@@ -1393,7 +1433,7 @@ func TestScriptEngine_ExpandStep_ClearStateStep(t *testing.T) {
 		AppID: "${APP_ID}",
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.AppID != "com.example.app" {
 		t.Errorf("AppID = %q, want %q", step.AppID, "com.example.app")
@@ -1427,7 +1467,7 @@ func TestScriptEngine_FlowConfigAppID_WithCLIEnv(t *testing.T) {
 	if step.AppID == "" {
 		step.AppID = expanded // this is what flow_runner does after the fix
 	}
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.AppID != "com.testhiveapp" {
 		t.Errorf("ClearStateStep.AppID = %q, want %q", step.AppID, "com.testhiveapp")
@@ -1469,7 +1509,7 @@ func TestScriptEngine_ExpandStep_OpenLinkStep(t *testing.T) {
 		Link: "${URL}/path",
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Link != "https://example.com/path" {
 		t.Errorf("Link = %q, want %q", step.Link, "https://example.com/path")
@@ -1486,7 +1526,7 @@ func TestScriptEngine_ExpandStep_PressKeyStep(t *testing.T) {
 		Key: "${KEY_NAME}",
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Key != "Enter" {
 		t.Errorf("Key = %q, want %q", step.Key, "Enter")
@@ -1504,7 +1544,7 @@ func TestScriptEngine_ExpandStep_WaitUntilStep(t *testing.T) {
 		NotVisible: &flow.Selector{Text: "Loading ${ELEM}"},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Visible.Text != "Loaded" {
 		t.Errorf("Visible.Text = %q, want %q", step.Visible.Text, "Loaded")
@@ -1524,7 +1564,7 @@ func TestScriptEngine_ExpandStep_WaitUntilStep_NilSelectors(t *testing.T) {
 	}
 
 	// Should not panic with nil selectors
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Visible != nil {
 		t.Error("Visible should remain nil")
@@ -1544,7 +1584,7 @@ func TestScriptEngine_ExpandStep_ScrollUntilVisibleStep(t *testing.T) {
 		Element: flow.Selector{Text: "${TARGET}"},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Element.Text != "Submit" {
 		t.Errorf("Element.Text = %q, want %q", step.Element.Text, "Submit")
@@ -1561,7 +1601,7 @@ func TestScriptEngine_ExpandStep_CopyTextFromStep(t *testing.T) {
 		Selector: flow.Selector{ID: "${FIELD}"},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Selector.ID != "price_label" {
 		t.Errorf("Selector.ID = %q, want %q", step.Selector.ID, "price_label")
@@ -1574,7 +1614,7 @@ func TestScriptEngine_ExpandStep_UnhandledStepType(t *testing.T) {
 
 	// BackStep is not handled in ExpandStep switch - should not panic
 	step := &flow.BackStep{}
-	se.ExpandStep(step)
+	step = expand(se, step)
 }
 
 // ===========================================
@@ -1597,7 +1637,7 @@ func TestScriptEngine_ExpandSelector_WithRelativeSelectors(t *testing.T) {
 		},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Selector.Text != "Button" {
 		t.Errorf("Selector.Text = %q, want %q", step.Selector.Text, "Button")
@@ -1636,7 +1676,7 @@ func TestScriptEngine_ExpandSelector_AllRelativeTypes(t *testing.T) {
 		},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Selector.Text != "expanded" {
 		t.Errorf("Text = %q, want %q", step.Selector.Text, "expanded")
@@ -1684,7 +1724,7 @@ func TestScriptEngine_ExpandSelector_AllStringFields(t *testing.T) {
 		},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.Selector.Text != "test" {
 		t.Errorf("Text = %q, want %q", step.Selector.Text, "test")
@@ -2186,7 +2226,7 @@ func TestScriptEngine_ExpandStep_RunFlowStep(t *testing.T) {
 		},
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.File != "auth.yaml" {
 		t.Errorf("File = %q, want %q", step.File, "auth.yaml")
@@ -2213,7 +2253,7 @@ func TestScriptEngine_ExpandStep_RunFlowStep_NilWhen(t *testing.T) {
 		File: "${FILE}",
 	}
 
-	se.ExpandStep(step)
+	step = expand(se, step)
 
 	if step.File != "test.yaml" {
 		t.Errorf("File = %q, want %q", step.File, "test.yaml")
