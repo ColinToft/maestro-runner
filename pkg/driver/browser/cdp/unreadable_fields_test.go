@@ -1,6 +1,8 @@
 package cdp
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -87,4 +89,96 @@ func TestFinderANDsEveryField(t *testing.T) {
 			t.Errorf("%s: found %q (%v), want %q", c.name, got, err, c.want)
 		}
 	}
+}
+
+// Of the elements matching a selector, every exact match ranks before any
+// substring one, wherever it sits in the page, and nth counts along that ranking.
+func TestExactMatchRanksBeforeEarlierSubstringMatch(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<!DOCTYPE html><html><body>
+			<button id="go-later" class="k">Go later</button>
+			<button id="go" class="k">Go</button>
+			<a id="more-docs" href="/docs/more">More docs</a>
+			<a id="docs" href="/docs">Docs</a>
+			<p id="total-due">Total due</p>
+			<p id="total">Total</p>
+		</body></html>`)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	d := newTestDriver(t, ts.URL)
+	defer d.Close()
+
+	cases := []struct {
+		name string
+		sel  flow.Selector
+		want string
+	}{
+		{"id", flow.Selector{ID: "go"}, "go"},
+		{"id beside css", flow.Selector{CSS: ".k", ID: "go"}, "go"},
+		{"href", flow.Selector{Href: "/docs"}, "docs"},
+		{"href beside css", flow.Selector{CSS: "a", Href: "/docs"}, "docs"},
+		{"text", flow.Selector{Text: "Total"}, "total"},
+		{"text beside css", flow.Selector{CSS: "p", Text: "Total"}, "total"},
+		{"text beside css on buttons", flow.Selector{CSS: ".k", Text: "Go"}, "go"},
+		{"textContains beside css", flow.Selector{CSS: ".k", TextContains: "Go"}, "go"},
+		{"nth past the exact match", flow.Selector{CSS: ".k", Text: "Go", Nth: 1}, "go-later"},
+	}
+	for _, c := range cases {
+		elem, _, err := d.findElementOnce(c.sel)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := elem.MustEval(`() => this.id`).Str(); got != c.want {
+			t.Errorf("%s: found %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A find that cannot read the page is an error, never "no such element":
+// assertNotVisible fails on it.
+func TestFindErrorFailsAssertNotVisible(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<!DOCTYPE html><html><body><button class="k">Go</button></body></html>`)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	d := newTestDriver(t, ts.URL)
+	defer d.Close()
+
+	cases := []struct {
+		name      string
+		sel       flow.Selector
+		cancelCDP bool
+		wantPass  bool
+	}{
+		{"absent element (control)", flow.Selector{CSS: ".k", Text: "Absent"}, false, true},
+		{"in-page error, one field", flow.Selector{CSS: "[["}, false, false},
+		{"in-page error, several fields", flow.Selector{CSS: "[[", Text: "Go"}, false, false},
+		{"error in the text check", flow.Selector{CSS: ".k", TextRegex: "("}, false, false},
+		{"CDP call fails, one field", flow.Selector{CSS: ".k"}, true, false},
+		{"CDP call fails, several fields", flow.Selector{CSS: ".k", Text: "Absent"}, true, false},
+	}
+	page := d.page
+	for _, c := range cases {
+		d.page = page
+		if c.cancelCDP {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			d.page = page.Context(ctx)
+		}
+		result := d.Execute(&flow.AssertNotVisibleStep{BaseStep: flow.BaseStep{TimeoutMs: 500}, Selector: c.sel})
+		if result.Success != c.wantPass {
+			t.Errorf("%s: assertNotVisible success = %v (%s), want %v", c.name, result.Success, result.Message, c.wantPass)
+		}
+		if _, _, err := d.findElementOnce(c.sel); !c.wantPass && (err == nil || errors.Is(err, errNotFound)) {
+			t.Errorf("%s: findElementOnce err = %v, want a read error", c.name, err)
+		}
+	}
+	d.page = page
 }

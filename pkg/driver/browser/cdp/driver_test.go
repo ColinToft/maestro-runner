@@ -2,12 +2,12 @@ package cdp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -1219,27 +1219,6 @@ func TestRandomGenerators(t *testing.T) {
 	}
 }
 
-func TestCssEscape(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"simple", "simple"},
-		{"with-dash", "with-dash"},
-		{"with_underscore", "with_underscore"},
-		{"has.dot", `has\.dot`},
-		{"has:colon", `has\:colon`},
-		{"has space", `has\ space`},
-	}
-
-	for _, tt := range tests {
-		got := cssEscape(tt.input)
-		if got != tt.want {
-			t.Errorf("cssEscape(%q) = %q, want %q", tt.input, got, tt.want)
-		}
-	}
-}
-
 func TestIsOptional(t *testing.T) {
 	tr := true
 	fa := false
@@ -2003,7 +1982,7 @@ func TestStateFiltersFromAXNodeFocused(t *testing.T) {
 	fa := false
 
 	// Find the focused input via text selector with focused=true
-	// This exercises matchesStateFiltersFromAXNode focused branch
+	// This exercises matchesStates focused branch
 	result := d.Execute(&flow.AssertVisibleStep{
 		Selector: flow.Selector{Text: "Search Input", Focused: &tr},
 	})
@@ -2041,7 +2020,7 @@ func TestStateFiltersFromAXNodeSelected(t *testing.T) {
 	fa := false
 
 	// Find selected tab via text with selected=true
-	// This exercises matchesStateFiltersFromAXNode selected branch
+	// This exercises matchesStates selected branch
 	result := d.Execute(&flow.AssertVisibleStep{
 		Selector: flow.Selector{Text: "Tab One", Selected: &tr},
 	})
@@ -2094,26 +2073,12 @@ func TestFindByJSDirect(t *testing.T) {
 	d := newTestDriver(t, ts.URL)
 	defer d.Close()
 
-	// Success: find existing text via JS
-	_, info, err := d.findByJS("Hello World", query{Selector: flow.Selector{Text: "Hello World"}})
-	if err != nil {
-		t.Errorf("findByJS should find 'Hello World': %v", err)
-	}
-	if info == nil {
-		t.Error("findByJS should return element info")
-	}
-
-	// Error: text not found — JS throws
-	_, _, err = d.findByJS("NONEXISTENT_TEXT_XYZ_999", query{Selector: flow.Selector{Text: "NONEXISTENT_TEXT_XYZ_999"}})
-	if err == nil {
-		t.Error("findByJS should fail for nonexistent text")
-	}
-
-	// State filter mismatch: find button but require enabled=false
-	fa := false
-	_, _, err = d.findByJS("Click Me", query{Selector: flow.Selector{Text: "Click Me", Enabled: &fa}})
-	if err == nil {
-		t.Error("findByJS should fail when state filter doesn't match")
+	js := `(t) => { const el = window.__maestro.findByText(t); return el ? [el] : []; }`
+	for text, want := range map[string]int{"Hello World": 1, "NONEXISTENT_TEXT_XYZ_999": 0} {
+		cands, err := d.findByJS(js, text)
+		if err != nil || len(cands) != want {
+			t.Errorf("findByJS(%q) = %d candidates (%v), want %d", text, len(cands), err, want)
+		}
 	}
 }
 
@@ -2124,20 +2089,11 @@ func TestFindBySearchDirect(t *testing.T) {
 	d := newTestDriver(t, ts.URL)
 	defer d.Close()
 
-	// Success: find existing text via Search
-	_, info, err := d.findBySearch("Hello World", query{Selector: flow.Selector{Text: "Hello World"}})
-	if err != nil {
-		t.Errorf("findBySearch should find 'Hello World': %v", err)
-	}
-	if info == nil {
-		t.Error("findBySearch should return element info")
-	}
-
-	// State filter mismatch: find button but require enabled=false
-	fa := false
-	_, _, err = d.findBySearch("Click Me", query{Selector: flow.Selector{Text: "Click Me", Enabled: &fa}})
-	if err == nil {
-		t.Error("findBySearch should fail when state filter doesn't match")
+	for text, want := range map[string]int{"Hello World": 1, "NONEXISTENT_TEXT_XYZ_999": 0} {
+		cands, err := d.findBySearch(text)
+		if err != nil || len(cands) != want {
+			t.Errorf("findBySearch(%q) = %d candidates (%v), want %d", text, len(cands), err, want)
+		}
 	}
 }
 
@@ -2157,27 +2113,25 @@ func TestFindByAXTreeHiddenElement(t *testing.T) {
 	d := newTestDriver(t, ts.URL)
 	defer d.Close()
 
-	// Should find the visible button, skipping the hidden one (covers !visible branch)
-	_, info, err := d.findByAXTree("Visible Button", "button", query{Selector: flow.Selector{Text: "Visible Button"}})
-	if err != nil {
-		t.Errorf("findByAXTree should find visible button: %v", err)
+	cases := []struct {
+		name, role string
+		want       int
+	}{
+		{"Visible Button", "button", 1},
+		{"Hidden Button", "button", 0},
+		{"NONEXISTENT_AX_TEXT_999", "", 0},
 	}
-	if info == nil || !info.Visible {
-		t.Error("findByAXTree should return visible element info")
+	for _, c := range cases {
+		cands, err := d.findByAXTree(c.name, c.role, nil)
+		if err != nil || len(cands) != c.want {
+			t.Errorf("findByAXTree(%q, %q) = %d candidates (%v), want %d", c.name, c.role, len(cands), err, c.want)
+		}
 	}
 
-	// Should fail for text with no AX nodes
-	_, _, err = d.findByAXTree("NONEXISTENT_AX_TEXT_999", "", query{Selector: flow.Selector{Text: "NONEXISTENT_AX_TEXT_999"}})
-	if err == nil {
-		t.Error("findByAXTree should fail for nonexistent text")
-	}
-
-	// State filter mismatch: button is disabled but we require enabled=true
-	// AX tree has "disabled" property, so matchesStateFiltersFromAXNode returns false
+	// The AX tree reports the button disabled, so enabled=true matches nothing.
 	tr := true
-	_, _, err = d.findByAXTree("Only Disabled", "button", query{Selector: flow.Selector{Text: "Only Disabled", Enabled: &tr}})
-	if err == nil {
-		t.Error("findByAXTree should fail when AX state filter doesn't match")
+	if _, _, err := d.findElementOnce(flow.Selector{Text: "Only Disabled", Enabled: &tr}); !errors.Is(err, errNotFound) {
+		t.Errorf("enabled=true on a disabled button: err = %v, want errNotFound", err)
 	}
 }
 
@@ -2209,12 +2163,14 @@ func TestFindByAXTreeSkipsNonRenderableTags(t *testing.T) {
 	d := newTestDriver(t, ts.URL)
 	defer d.Close()
 
-	_, info, err := d.findByAXTree("Back to products", "button", query{Selector: flow.Selector{Text: "Back to products"}})
-	if err != nil {
-		t.Fatalf("findByAXTree should find the button despite <title> sharing the same text: %v", err)
+	cands, err := d.findByAXTree("Back to products", "", nil)
+	if err != nil || len(cands) == 0 {
+		t.Fatalf("findByAXTree should find the button despite <title> sharing the same text: %d candidates (%v)", len(cands), err)
 	}
-	if info == nil || !info.Visible {
-		t.Fatal("expected the resolved element to be the visible button")
+	for _, c := range cands {
+		if tag := c.MustEval(`() => this.tagName`).Str(); tag != "BUTTON" {
+			t.Errorf("findByAXTree offered a <%s>, want only the button", tag)
+		}
 	}
 }
 
@@ -2262,8 +2218,8 @@ func TestIsNonRenderableTagDirect(t *testing.T) {
 			t.Errorf("could not find %s: %v", tt.selector, err)
 			continue
 		}
-		if got := isNonRenderableTag(elem); got != tt.want {
-			t.Errorf("isNonRenderableTag(%s) = %v, want %v", tt.selector, got, tt.want)
+		if got, err := isNonRenderableTag(elem); err != nil || got != tt.want {
+			t.Errorf("isNonRenderableTag(%s) = %v (%v), want %v", tt.selector, got, err, tt.want)
 		}
 	}
 }
@@ -2286,19 +2242,15 @@ func TestAXNodeToElementWalksUpTextNode(t *testing.T) {
 	d := newTestDriver(t, ts.URL)
 	defer d.Close()
 
-	_, info, err := d.findByAXTree("Press me", "button", query{Selector: flow.Selector{Text: "Press me"}})
-	if err != nil {
-		t.Fatalf("findByAXTree: %v", err)
+	// With no role filter the query returns the button and its #text child.
+	cands, err := d.findByAXTree("Press me", "", nil)
+	if err != nil || len(cands) == 0 {
+		t.Fatalf("findByAXTree: %d candidates (%v)", len(cands), err)
 	}
-	if info == nil {
-		t.Fatal("expected non-nil ElementInfo")
-	}
-	// We can't assert the underlying tagName from ElementInfo, but we can
-	// verify the bounds are non-zero, which would not be the case if a
-	// #text handle leaked through (a text node has zero own bounds in
-	// most layout situations).
-	if info.Bounds.Width == 0 || info.Bounds.Height == 0 {
-		t.Errorf("expected non-zero bounds (Element handle); got %+v", info.Bounds)
+	for _, c := range cands {
+		if tag := c.MustEval(`() => this.tagName || ""`).Str(); tag != "BUTTON" {
+			t.Errorf("findByAXTree offered %q, want the button element", tag)
+		}
 	}
 }
 
@@ -2464,27 +2416,8 @@ func TestAssertVisibleNotFound(t *testing.T) {
 	}
 }
 
-func TestFindByIDNotFound(t *testing.T) {
-	ts := newTestServer()
-	defer ts.Close()
-
-	d := newTestDriver(t, ts.URL)
-	defer d.Close()
-
-	_, _, err := d.findByID(query{Selector: flow.Selector{ID: "COMPLETELY_NONEXISTENT_ID_XYZ"}})
-	if err == nil {
-		t.Error("findByID should fail for nonexistent ID")
-	}
-
-	// State filter mismatch: find button by aria-label but require disabled
-	fa := false
-	_, _, err = d.findByID(query{Selector: flow.Selector{ID: "Click Me", Enabled: &fa}})
-	if err == nil {
-		t.Error("findByID should fail when state filter doesn't match")
-	}
-}
-
-func TestFindByCSSStateFilterMismatch(t *testing.T) {
+// A selector no element matches whole reports errNotFound, whichever search answers.
+func TestFinderReportsNoMatchAsErrNotFound(t *testing.T) {
 	ts := newTestServer()
 	defer ts.Close()
 
@@ -2492,23 +2425,22 @@ func TestFindByCSSStateFilterMismatch(t *testing.T) {
 	defer d.Close()
 
 	fa := false
-	_, _, err := d.findByCSS(query{Selector: flow.Selector{CSS: "#btn", Enabled: &fa}})
-	if err == nil {
-		t.Error("findByCSS should fail when state filter doesn't match")
-	}
-}
-
-func TestFindByTextNotFound(t *testing.T) {
-	ts := newTestServer()
-	defer ts.Close()
-
-	d := newTestDriver(t, ts.URL)
-	defer d.Close()
-
-	// Text that doesn't exist anywhere — exercises all 3 cascade stages failing
-	_, _, err := d.findByText(query{Selector: flow.Selector{Text: "ZZZZZ_NONEXISTENT_TEXT_99999"}})
-	if err == nil {
-		t.Error("findByText should fail for nonexistent text")
+	for _, sel := range []flow.Selector{
+		{ID: "COMPLETELY_NONEXISTENT_ID_XYZ"},
+		{ID: "Click Me", Enabled: &fa},
+		{CSS: "#btn", Enabled: &fa},
+		{Name: "btn", Enabled: &fa},
+		{Text: "ZZZZZ_NONEXISTENT_TEXT_99999"},
+		{Text: "Click Me", Enabled: &fa},
+		{TextContains: "XYZNONEXISTENT999"},
+		{TextContains: "Click Me", Enabled: &fa},
+		{TextRegex: `^XYZNONEXISTENT\d+$`},
+		{TextRegex: `Click Me`, Enabled: &fa},
+		{CSS: "#btn", Nth: 1},
+	} {
+		if _, _, err := d.findElementOnce(sel); !errors.Is(err, errNotFound) {
+			t.Errorf("%s: err = %v, want errNotFound", sel.Describe(), err)
+		}
 	}
 }
 
@@ -3059,7 +2991,7 @@ func TestFindByHrefWithNth(t *testing.T) {
 	}
 }
 
-// --- Tests for resolveAXNodes with nth and state filters ---
+// --- Tests for text searches with nth and state filters ---
 
 func TestResolveAXNodesWithNth(t *testing.T) {
 	ts := newTestServer()
@@ -3134,88 +3066,6 @@ func TestResolveAXNodesStateFilter(t *testing.T) {
 	})
 	if !result.Success {
 		t.Errorf("textContains with enabled=false should find disabled button: %s", result.Message)
-	}
-}
-
-// --- Direct tests for JS fallback functions ---
-
-func TestFindByJSTextContainsDirect(t *testing.T) {
-	ts := newTestServer()
-	defer ts.Close()
-
-	d := newTestDriver(t, ts.URL)
-	defer d.Close()
-
-	// Success: find existing text via JS textContent contains
-	_, info, err := d.findByJSTextContains("paragraph text", query{Selector: flow.Selector{TextContains: "paragraph text"}})
-	if err != nil {
-		t.Errorf("findByJSTextContains should succeed: %v", err)
-	}
-	if info == nil {
-		t.Error("should return element info")
-	}
-
-	// Not found — covers "JS textContains failed" error path
-	_, _, err = d.findByJSTextContains("XYZNONEXISTENT999", query{Selector: flow.Selector{TextContains: "XYZNONEXISTENT999"}})
-	if err == nil {
-		t.Error("findByJSTextContains should fail for nonexistent text")
-	}
-
-	// State filter mismatch — covers "state filters don't match" path
-	fa := false
-	_, _, err = d.findByJSTextContains("Click Me", query{Selector: flow.Selector{TextContains: "Click Me", Enabled: &fa}})
-	if err == nil {
-		t.Error("findByJSTextContains should fail when state filter doesn't match")
-	}
-}
-
-func TestFindByJSTextRegexDirect(t *testing.T) {
-	ts := newTestServer()
-	defer ts.Close()
-
-	d := newTestDriver(t, ts.URL)
-	defer d.Close()
-
-	// Success: find existing text via JS regex
-	re := regexp.MustCompile(`paragraph`)
-	_, info, err := d.findByJSTextRegex(`paragraph`, re, query{Selector: flow.Selector{TextRegex: `paragraph`}})
-	if err != nil {
-		t.Errorf("findByJSTextRegex should succeed: %v", err)
-	}
-	if info == nil {
-		t.Error("should return element info")
-	}
-
-	// Not found — covers "JS textRegex failed" error path
-	reNone := regexp.MustCompile(`^XYZNONEXISTENT\d+$`)
-	_, _, err = d.findByJSTextRegex(`^XYZNONEXISTENT\d+$`, reNone, query{Selector: flow.Selector{TextRegex: `^XYZNONEXISTENT\d+$`}})
-	if err == nil {
-		t.Error("findByJSTextRegex should fail for nonexistent pattern")
-	}
-
-	// State filter mismatch — covers "state filters don't match" path
-	fa := false
-	reClick := regexp.MustCompile(`Click Me`)
-	_, _, err = d.findByJSTextRegex(`Click Me`, reClick, query{Selector: flow.Selector{TextRegex: `Click Me`, Enabled: &fa}})
-	if err == nil {
-		t.Error("findByJSTextRegex should fail when state filter doesn't match")
-	}
-}
-
-// --- Test findByCSSWithNth state filter in non-nth path ---
-
-func TestFindByCSSWithNthStateFilterNoNth(t *testing.T) {
-	ts := newTestServer()
-	defer ts.Close()
-
-	d := newTestDriver(t, ts.URL)
-	defer d.Close()
-
-	// State filter mismatch via attribute selector (no nth) — covers non-nth state filter path
-	fa := false
-	_, _, err := d.findByAttribute("id", "btn", query{Selector: flow.Selector{Name: "btn", Enabled: &fa}})
-	if err == nil {
-		t.Error("findByAttribute should fail when state filter doesn't match")
 	}
 }
 
