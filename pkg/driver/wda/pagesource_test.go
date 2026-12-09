@@ -549,7 +549,7 @@ func TestMatchesTextWithNewlines(t *testing.T) {
 func TestParsePageSourceWithElementAttributes(t *testing.T) {
 	xmlData := `<?xml version="1.0" encoding="UTF-8"?>
 <AppiumAUT>
-  <XCUIElementTypeTextField name="myField" label="My Field" value="Current Value" placeholderValue="Placeholder" enabled="true" visible="true" traits="" focused="true" x="10" y="20" width="200" height="44"/>
+  <XCUIElementTypeTextField name="myField" label="My Field" value="Current Value" placeholderValue="Placeholder" enabled="true" visible="true" traits="" x="10" y="20" width="200" height="44"/>
 </AppiumAUT>`
 
 	elements, err := ParsePageSource(xmlData)
@@ -582,9 +582,6 @@ func TestParsePageSourceWithElementAttributes(t *testing.T) {
 	}
 	if elem.Selected {
 		t.Error("Expected selected=false")
-	}
-	if !elem.Focused {
-		t.Error("Expected focused=true")
 	}
 }
 

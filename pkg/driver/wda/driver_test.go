@@ -903,7 +903,6 @@ func TestBuildStateFilter(t *testing.T) {
 	enabledTrue := true
 	enabledFalse := false
 	selectedTrue := true
-	focusedTrue := true
 
 	tests := []struct {
 		sel      flow.Selector
@@ -912,7 +911,6 @@ func TestBuildStateFilter(t *testing.T) {
 		{flow.Selector{Enabled: &enabledTrue}, []string{"enabled == true"}},
 		{flow.Selector{Enabled: &enabledFalse}, []string{"enabled == false"}},
 		{flow.Selector{Selected: &selectedTrue}, []string{"selected == true"}},
-		{flow.Selector{Focused: &focusedTrue}, []string{"hasFocus == true"}},
 		{flow.Selector{Enabled: &enabledTrue, Selected: &selectedTrue}, []string{"enabled == true", "selected == true"}},
 	}
 
@@ -4114,23 +4112,6 @@ func TestBuildStateFilterSelected(t *testing.T) {
 	}
 }
 
-// TestBuildStateFilterFocused tests buildStateFilter with focused
-func TestBuildStateFilterFocused(t *testing.T) {
-	focused := true
-	sel := flow.Selector{Focused: &focused}
-	result := buildStateFilter(sel)
-	if result != " AND hasFocus == true" {
-		t.Errorf("Expected hasFocus == true, got: %s", result)
-	}
-
-	focused = false
-	sel = flow.Selector{Focused: &focused}
-	result = buildStateFilter(sel)
-	if result != " AND hasFocus == false" {
-		t.Errorf("Expected hasFocus == false, got: %s", result)
-	}
-}
-
 // TestClientDeleteMethod tests delete client method
 func TestClientDeleteMethod(t *testing.T) {
 	deleteCalled := false
@@ -6218,6 +6199,34 @@ func TestIsElementGone(t *testing.T) {
 	for _, tc := range cases {
 		if got := isElementGone(tc.err); got != tc.gone {
 			t.Errorf("isElementGone(%v)=%v, want %v", tc.err, got, tc.gone)
+		}
+	}
+}
+
+// A step whose selector, or a relative selector nested in it, sets a field
+// iOS cannot read is refused before any device call (the driver here has no
+// client, so reaching the device would panic).
+func TestExecuteRefusesFieldsIOSCannotRead(t *testing.T) {
+	yes := true
+	cases := []struct {
+		name  string
+		step  flow.Step
+		field string
+	}{
+		{"focused", &flow.TapOnStep{Selector: flow.Selector{ID: "f", Focused: &yes}}, "focused"},
+		{"checked", &flow.AssertVisibleStep{Selector: flow.Selector{ID: "c", Checked: &yes}}, "checked"},
+		{"nested checked", &flow.TapOnStep{Selector: flow.Selector{ID: "x", Below: &flow.Selector{ID: "y", Checked: &yes}}}, "checked"},
+		{"wait condition", &flow.WaitUntilStep{Visible: &flow.Selector{ID: "w", Focused: &yes}}, "focused"},
+	}
+	for _, c := range cases {
+		d := &Driver{}
+		result := d.Execute(c.step)
+		if result.Success {
+			t.Errorf("%s: expected refusal", c.name)
+			continue
+		}
+		if !strings.Contains(result.Error.Error(), c.field) || !strings.Contains(result.Error.Error(), "ios cannot read") {
+			t.Errorf("%s: error should name %q and ios, got %v", c.name, c.field, result.Error)
 		}
 	}
 }

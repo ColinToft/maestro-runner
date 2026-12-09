@@ -4,7 +4,6 @@ package uiautomator2
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -77,16 +76,14 @@ type Driver struct {
 	lastStepWasInput bool
 
 	// Selector validation dedup
-	warnedFields map[string]bool
 }
 
 // New creates a new UIAutomator2 driver.
 func New(client UIA2Client, info *core.PlatformInfo, device ShellExecutor) *Driver {
 	return &Driver{
-		client:       client,
-		info:         info,
-		device:       device,
-		warnedFields: make(map[string]bool),
+		client: client,
+		info:   info,
+		device: device,
 	}
 }
 
@@ -137,6 +134,10 @@ func (d *Driver) SetWaitForIdleTimeout(ms int) error {
 // Execute runs a single step and returns the result.
 func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 	start := time.Now()
+
+	if err := flow.UnsupportedFieldsError(step, "android"); err != nil {
+		return &core.CommandResult{Success: false, Error: err, Message: err.Error(), Duration: time.Since(start)}
+	}
 
 	var result *core.CommandResult
 	switch s := step.(type) {
@@ -294,20 +295,7 @@ func (d *Driver) GetPlatformInfo() *core.PlatformInfo {
 // If stepTimeoutMs > 0, uses that; otherwise uses 17s for required, 7s for optional.
 // Returns full element info including text and bounds (3 HTTP calls).
 func (d *Driver) findElement(sel flow.Selector, optional bool, stepTimeoutMs int) (*uiautomator2.Element, *core.ElementInfo, error) {
-	d.warnUnsupportedFields(sel)
 	return d.findElementWithOptions(sel, optional, stepTimeoutMs, false, false)
-}
-
-// warnUnsupportedFields logs a warning for each unsupported selector field (once per field).
-func (d *Driver) warnUnsupportedFields(sel flow.Selector) {
-	if unsupported := flow.CheckUnsupportedFields(&sel, "android"); len(unsupported) > 0 {
-		for _, field := range unsupported {
-			if !d.warnedFields[field] {
-				d.warnedFields[field] = true
-				log.Printf("[uiautomator2] warning: %q is not supported on android — will be ignored", field)
-			}
-		}
-	}
 }
 
 // findElementFast finds an element with minimal HTTP calls (1 call).

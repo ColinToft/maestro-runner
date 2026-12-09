@@ -2,6 +2,7 @@
 package flow
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -316,8 +317,9 @@ func (s *Selector) DescribeQuoted() string {
 	}
 }
 
-// Per-platform supported selector fields.
-// Fields not in a platform's set will generate a warning when used.
+// Per-platform supported selector fields: those the platform's drivers can
+// read. A step whose selector sets any other field is refused (see
+// UnsupportedFieldsError), never run with the field ignored.
 var platformSupportedFields = map[string]map[string]bool{
 	"android": {
 		"text": true, "id": true, "css": true,
@@ -331,7 +333,7 @@ var platformSupportedFields = map[string]map[string]bool{
 	"ios": {
 		"text": true, "id": true,
 		"width": true, "height": true, "tolerance": true,
-		"enabled": true, "selected": true, "focused": true,
+		"enabled": true, "selected": true,
 		"index":   true,
 		"childOf": true, "below": true, "above": true,
 		"leftOf": true, "rightOf": true,
@@ -387,26 +389,54 @@ var selectorFields = []selectorField{
 	{"insideOf", func(s *Selector) bool { return s.InsideOf != nil }},
 }
 
-// CheckUnsupportedFields returns the names of selector fields that are set
-// but not supported on the given platform. The platform should be lowercase
-// ("android", "ios", "web"). Returns nil if all set fields are supported.
+// CheckUnsupportedFields returns the names of selector fields, in sel or any
+// relative selector nested in it, that are set but not supported on the given
+// platform ("android", "ios", "web"; case ignored), each once. Returns nil if
+// every set field is supported or the platform has no table.
 func CheckUnsupportedFields(sel *Selector, platform string) []string {
 	supported := platformSupportedFields[strings.ToLower(platform)]
 	if supported == nil {
-		return nil // unknown platform — don't warn
+		return nil
 	}
-
 	var unsupported []string
-	for _, f := range selectorFields {
-		if f.IsSet(sel) && !supported[f.Name] {
-			unsupported = append(unsupported, f.Name)
+	seen := map[string]bool{}
+	var walk func(*Selector)
+	walk = func(s *Selector) {
+		if s == nil {
+			return
+		}
+		for _, f := range selectorFields {
+			if f.IsSet(s) && !supported[f.Name] && !seen[f.Name] {
+				seen[f.Name] = true
+				unsupported = append(unsupported, f.Name)
+			}
+		}
+		for _, r := range []*Selector{s.ChildOf, s.Below, s.Above, s.LeftOf, s.RightOf, s.ContainsChild, s.InsideOf} {
+			walk(r)
+		}
+		for _, r := range s.ContainsDescendants {
+			walk(r)
 		}
 	}
+	walk(sel)
 	return unsupported
 }
 
+// UnsupportedFieldsError is the one refusal for a step whose selectors set a
+// field the platform cannot read: such a step would otherwise run with that
+// field ignored and check less than it states. Nil when every field is
+// supported.
+func UnsupportedFieldsError(step Step, platform string) error {
+	for _, sel := range ExtractSelectors(step) {
+		if fields := CheckUnsupportedFields(sel, platform); len(fields) > 0 {
+			return fmt.Errorf("selector %s uses %s, which %s cannot read", sel.Describe(), strings.Join(fields, ", "), platform)
+		}
+	}
+	return nil
+}
+
 // ExtractSelectors returns every selector a step carries, the one list that
-// variable expansion and the unsupported-selector warning both read. Relative
+// variable expansion and the unsupported-field refusal both read. Relative
 // selectors nested inside them are left to the reader. Returns nil for steps
 // without selectors.
 func ExtractSelectors(step Step) []*Selector {

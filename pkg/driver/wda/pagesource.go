@@ -22,7 +22,6 @@ type ParsedElement struct {
 	Enabled          bool
 	Displayed        bool // visible
 	Selected         bool
-	Focused          bool
 	Children         []*ParsedElement
 	Parent           *ParsedElement // parent element for clickable lookup
 	Depth            int
@@ -34,7 +33,7 @@ type ParsedElement struct {
 // - name: accessibility identifier
 // - label: accessibility label (visible text)
 // - value: current value
-// - enabled, visible, focused: states
+// - enabled, visible: states
 // - traits: UIAccessibilityTraits ("Selected, Button"), WDA's only selection
 // - x, y, width, height: bounds
 func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
@@ -87,8 +86,6 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 						elem.Displayed = attr.Value == "true"
 					case "traits":
 						elem.Selected = core.HasTrait(attr.Value, "Selected")
-					case "focused":
-						elem.Focused = attr.Value == "true"
 					case "placeholderValue":
 						elem.PlaceholderValue = attr.Value
 					case "x":
@@ -243,9 +240,6 @@ func matchesSelector(elem *ParsedElement, sel flow.Selector) bool {
 		return false
 	}
 	if sel.Selected != nil && elem.Selected != *sel.Selected {
-		return false
-	}
-	if sel.Focused != nil && elem.Focused != *sel.Focused {
 		return false
 	}
 

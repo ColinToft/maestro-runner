@@ -16,8 +16,6 @@ import (
 // findElement finds an element using the selector with polling until timeout.
 // Uses Rod's clone-based timeout: creates a new page object with deadline.
 func (d *Driver) findElement(sel flow.Selector, optional bool, stepTimeoutMs int) (*rod.Element, *core.ElementInfo, error) {
-	d.recordUnsupportedFields(&sel)
-
 	timeout := d.calculateTimeout(optional, stepTimeoutMs)
 	deadline := time.Now().Add(timeout)
 

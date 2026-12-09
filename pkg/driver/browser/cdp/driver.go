@@ -21,11 +21,11 @@ import (
 )
 
 const (
-	defaultFindTimeoutMs        = 17000
-	defaultActionableTimeoutMs  = 2000 // brief window to wait for the actionable gate to pass post-find
-	optionalFindTimeoutMs = 7000
-	defaultViewportW      = 1280
-	defaultViewportH      = 800
+	defaultFindTimeoutMs       = 17000
+	defaultActionableTimeoutMs = 2000 // brief window to wait for the actionable gate to pass post-find
+	optionalFindTimeoutMs      = 7000
+	defaultViewportW           = 1280
+	defaultViewportH           = 800
 )
 
 // Config holds browser driver configuration.
@@ -71,7 +71,6 @@ type Driver struct {
 	consoleMu   sync.Mutex
 
 	// Selector validation dedup
-	warnedFields map[string]bool
 
 	closeOnce sync.Once
 	closeErr  error
@@ -167,7 +166,6 @@ func New(cfg Config) (*Driver, error) {
 		dialogCh:      make(chan *proto.PageJavascriptDialogOpening, 10),
 		stopCh:        make(chan struct{}),
 		tabLabels:     make(map[string]*rod.Page),
-		warnedFields:  make(map[string]bool),
 	}
 
 	// Start background handlers
@@ -444,6 +442,10 @@ func (d *Driver) setupNetworkTracking(page *rod.Page) {
 // Execute runs a single step and returns the result.
 func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 	start := time.Now()
+
+	if err := flow.UnsupportedFieldsError(step, "web"); err != nil {
+		return &core.CommandResult{Success: false, Error: err, Message: err.Error(), Duration: time.Since(start)}
+	}
 
 	var result *core.CommandResult
 	switch s := step.(type) {

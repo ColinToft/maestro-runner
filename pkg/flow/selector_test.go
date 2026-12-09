@@ -1031,6 +1031,30 @@ func TestCheckUnsupportedFields(t *testing.T) {
 			unsupported: nil,
 		},
 		{
+			name:        "focused on ios - unsupported (WDA's source has no focus)",
+			selector:    Selector{Focused: boolPtr(true)},
+			platform:    "ios",
+			unsupported: []string{"focused"},
+		},
+		{
+			name:        "unsupported field inside a relative selector",
+			selector:    Selector{ID: "row", ChildOf: &Selector{ID: "list", Checked: boolPtr(true)}},
+			platform:    "ios",
+			unsupported: []string{"checked"},
+		},
+		{
+			name:        "unsupported field inside containsDescendants",
+			selector:    Selector{ID: "row", ContainsDescendants: []*Selector{{ID: "a"}, {ID: "b", Focused: boolPtr(false)}}},
+			platform:    "ios",
+			unsupported: []string{"focused"},
+		},
+		{
+			name:        "a field set at two depths is named once",
+			selector:    Selector{Checked: boolPtr(true), Below: &Selector{Checked: boolPtr(false)}},
+			platform:    "ios",
+			unsupported: []string{"checked"},
+		},
+		{
 			name:        "traits on any platform - unsupported everywhere",
 			selector:    Selector{Traits: "button"},
 			platform:    "android",
@@ -1154,4 +1178,30 @@ func TestExtractSelectors(t *testing.T) {
 
 func boolPtr(b bool) *bool {
 	return &b
+}
+
+// UnsupportedFieldsError refuses a step when any selector it carries sets a
+// field the platform cannot read, and only then.
+func TestUnsupportedFieldsError(t *testing.T) {
+	yes := true
+	cases := []struct {
+		name     string
+		step     Step
+		platform string
+		refused  bool
+	}{
+		{"supported fields", &TapOnStep{Selector: Selector{ID: "a", Selected: &yes}}, "ios", false},
+		{"checked on ios", &TapOnStep{Selector: Selector{ID: "a", Checked: &yes}}, "ios", true},
+		{"checked on android", &TapOnStep{Selector: Selector{ID: "a", Checked: &yes}}, "android", false},
+		{"swipe to: selector", &SwipeStep{Selector: &Selector{ID: "a"}, To: &Selector{ID: "b", Focused: &yes}}, "ios", true},
+		{"condition notVisible", &AssertConditionStep{Condition: Condition{NotVisible: &Selector{Placeholder: "Search"}}}, "android", true},
+		{"step without selectors", &BackStep{}, "ios", false},
+		{"unknown platform", &TapOnStep{Selector: Selector{CSS: "#x"}}, "tvos", false},
+	}
+	for _, c := range cases {
+		err := UnsupportedFieldsError(c.step, c.platform)
+		if (err != nil) != c.refused {
+			t.Errorf("%s: refused = %v, want %v (%v)", c.name, err != nil, c.refused, err)
+		}
+	}
 }

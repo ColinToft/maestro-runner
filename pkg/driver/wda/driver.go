@@ -1,10 +1,10 @@
 package wda
 
 import (
-	"os"
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -35,9 +35,6 @@ type Driver struct {
 
 	// Typing speed (0 = use WDA default of 60 keys/sec)
 	typingFrequency int
-
-	// Selector validation dedup
-	warnedFields map[string]bool
 
 	// Adaptive find-strategy ordering. WDA server-side queries (class
 	// chain / predicate string) are fast on native hierarchies but slow
@@ -87,8 +84,7 @@ func NewDriver(client *Client, info *core.PlatformInfo, udid string) *Driver {
 		// the flow gives us the right monitor state without that regression
 		// and matches upstream maestro's behavior (SystemPermissionHelper
 		// short-circuits when no permissions are configured).
-		alertAction:  "",
-		warnedFields: make(map[string]bool),
+		alertAction: "",
 	}
 }
 
@@ -211,6 +207,10 @@ func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 			Message:  d.crashAbortReason,
 			Duration: time.Since(start),
 		}
+	}
+
+	if err := flow.UnsupportedFieldsError(step, "ios"); err != nil {
+		return &core.CommandResult{Success: false, Error: err, Message: err.Error(), Duration: time.Since(start)}
 	}
 
 	var result *core.CommandResult
@@ -429,16 +429,6 @@ func (d *Driver) GetPlatformInfo() *core.PlatformInfo {
 
 // findElement finds an element using a selector with polling.
 func (d *Driver) findElement(sel flow.Selector, optional bool, stepTimeoutMs int) (*core.ElementInfo, error) {
-	// Warn about unsupported selector fields (once per field)
-	if unsupported := flow.CheckUnsupportedFields(&sel, "ios"); len(unsupported) > 0 {
-		for _, field := range unsupported {
-			if !d.warnedFields[field] {
-				d.warnedFields[field] = true
-				log.Printf("[wda] warning: %q is not supported on ios — will be ignored", field)
-			}
-		}
-	}
-
 	timeout := d.calculateTimeout(optional, stepTimeoutMs)
 	ctx, cancel := context.WithTimeout(d.parentContext(), timeout)
 	defer cancel()
@@ -905,13 +895,6 @@ func buildStateFilter(sel flow.Selector) string {
 			conditions = append(conditions, "selected == false")
 		}
 	}
-	if sel.Focused != nil {
-		if *sel.Focused {
-			conditions = append(conditions, "hasFocus == true")
-		} else {
-			conditions = append(conditions, "hasFocus == false")
-		}
-	}
 	if len(conditions) == 0 {
 		return ""
 	}
@@ -1000,12 +983,12 @@ func (d *Driver) getElementInfo(elemID string) (*core.ElementInfo, error) {
 	}
 
 	var (
-		text      string
-		elemName  string
-		x, y, w, h int
-		displayed bool
+		text                               string
+		elemName                           string
+		x, y, w, h                         int
+		displayed                          bool
 		textErr, rectErr, dispErr, nameErr error
-		wg sync.WaitGroup
+		wg                                 sync.WaitGroup
 	)
 
 	wg.Add(4)
@@ -1123,8 +1106,6 @@ func (d *Driver) resolveRelativeSelector(sel flow.Selector, allElements []*Parse
 		Tolerance: sel.Tolerance,
 		Enabled:   sel.Enabled,
 		Selected:  sel.Selected,
-		Focused:   sel.Focused,
-		Checked:   sel.Checked,
 	}
 
 	// Get candidates

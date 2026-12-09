@@ -819,9 +819,10 @@ func executeTest(cfg *RunConfig) error {
 	}
 	logger.Info("Validated %d flow(s)", len(flows))
 
-	// Warn about unsupported selector fields for the target platform
 	if cfg.Platform != "" {
-		warnUnsupportedSelectors(flows, cfg.Platform)
+		if err := refuseUnsupportedSelectors(flows, cfg.Platform); err != nil {
+			return err
+		}
 	}
 
 	// Pre-checks for iOS with direct WDA driver (not Appium).
@@ -1031,38 +1032,23 @@ func validateAndParseFlows(cfg *RunConfig) ([]flow.Flow, error) {
 	return flows, nil
 }
 
-// warnUnsupportedSelectors walks all steps in all flows, checks each selector
-// against the target platform's supported set, and prints warnings for any
-// unsupported fields. Deduplicates so each field is warned about only once.
-func warnUnsupportedSelectors(flows []flow.Flow, platform string) {
-	warned := make(map[string]bool)
-	var warnings []string
-
+// refuseUnsupportedSelectors refuses the run before any device work when a
+// flow's top-level step sets a selector field the platform cannot read. Steps
+// nested in runFlow, repeat or retry meet the same refusal from the driver
+// when they execute.
+func refuseUnsupportedSelectors(flows []flow.Flow, platform string) error {
+	var problems []string
 	for _, f := range flows {
 		for _, step := range f.Steps {
-			selectors := flow.ExtractSelectors(step)
-			for _, sel := range selectors {
-				unsupported := flow.CheckUnsupportedFields(sel, platform)
-				for _, field := range unsupported {
-					key := field + "+" + platform
-					if !warned[key] {
-						warned[key] = true
-						warnings = append(warnings,
-							fmt.Sprintf("  %s\u26a0%s  %q is not supported on %s — will be ignored (%s)",
-								color(colorYellow), color(colorReset), field, platform, f.SourcePath))
-					}
-				}
+			if err := flow.UnsupportedFieldsError(step, platform); err != nil {
+				problems = append(problems, fmt.Sprintf("  %s: %v", f.SourcePath, err))
 			}
 		}
 	}
-
-	if len(warnings) > 0 {
-		fmt.Println()
-		for _, w := range warnings {
-			fmt.Println(w)
-		}
-		fmt.Println()
+	if len(problems) > 0 {
+		return fmt.Errorf("unsupported selector fields:\n%s", strings.Join(problems, "\n"))
 	}
+	return nil
 }
 
 // flowsUseClearState checks if any flow uses clearState (standalone or via launchApp).

@@ -2855,25 +2855,23 @@ func TestFindByTapOnNewSelectors(t *testing.T) {
 	}
 }
 
-func TestUnsupportedFieldsWarning(t *testing.T) {
+func TestExecuteRefusesUnsupportedFields(t *testing.T) {
 	ts := newTestServer()
 	defer ts.Close()
 
 	d := newSelectorTestDriver(t, ts)
 	defer d.Close()
 
-	// Using width on web should log a warning but still try to find element
-	// The selector itself should work based on the supported fields
+	// width cannot be read on web: the step is refused rather than run with
+	// the field ignored.
 	result := d.Execute(&flow.AssertVisibleStep{
 		Selector: flow.Selector{Text: "Submit Form", Width: 100},
 	})
-	if !result.Success {
-		t.Errorf("should still find element despite unsupported width field: %s", result.Message)
+	if result.Success {
+		t.Fatal("expected the step refused for its unsupported width field")
 	}
-
-	// Verify warnedFields was populated
-	if !d.warnedFields["width"] {
-		t.Error("expected 'width' to be in warnedFields")
+	if !strings.Contains(result.Error.Error(), "width") {
+		t.Errorf("refusal should name width, got %v", result.Error)
 	}
 }
 

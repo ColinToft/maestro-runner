@@ -344,10 +344,6 @@ func (d *Driver) assertVisible(step *flow.AssertVisibleStep) *core.CommandResult
 	}
 	desc := step.Selector.DescribeQuoted()
 
-	// Track unsupported-field warnings even when we take the JS fast path
-	// (findElement records them but the fast path bypasses findElement).
-	d.recordUnsupportedFields(&step.Selector)
-
 	selectorType, selectorValue := jsSelectorTypeValue(step.Selector)
 	if selectorType != "" && !needsGoFinder(step.Selector) {
 		// Use RAF-based JS polling: consistent with waitUntil visibility checks
@@ -396,19 +392,6 @@ func needsGoFinder(sel flow.Selector) bool {
 		return true
 	}
 	return false
-}
-
-// recordUnsupportedFields registers any web-unsupported selector fields in
-// d.warnedFields so consumers (and tests) can detect them, and logs each new
-// field once. Callers that bypass findElement still need to call this.
-func (d *Driver) recordUnsupportedFields(sel *flow.Selector) {
-	unsupported := flow.CheckUnsupportedFields(sel, "web")
-	for _, field := range unsupported {
-		if !d.warnedFields[field] {
-			d.warnedFields[field] = true
-			log.Printf("[browser] warning: %q is not supported on web — will be ignored", field)
-		}
-	}
 }
 
 // assertNotVisible asserts that an element is NOT visible.
