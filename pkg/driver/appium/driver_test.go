@@ -2568,9 +2568,15 @@ func TestFindHonoursEverySelectorField(t *testing.T) {
 		{"id and text of one element", flow.Selector{ID: "loginBtn", Text: "Login"}, true},
 		{"id and its size", flow.Selector{ID: "loginBtn", Width: 300, Height: 80}, true},
 		{"text and its state", flow.Selector{Text: "Disabled", Enabled: &f}, true},
+		{"id and its width within tolerance", flow.Selector{ID: "loginBtn", Width: 290, Tolerance: 10}, true},
+		{"id with width outside tolerance", flow.Selector{ID: "loginBtn", Width: 290, Tolerance: 5}, false},
 	}
 	finds := map[string]func(*Driver, flow.Selector) (*core.ElementInfo, error){
 		"findElementDirect": func(d *Driver, s flow.Selector) (*core.ElementInfo, error) { return d.findElementDirect(s) },
+		"findElementOnce":   func(d *Driver, s flow.Selector) (*core.ElementInfo, error) { return d.findElementOnce(s) },
+		"findElement": func(d *Driver, s flow.Selector) (*core.ElementInfo, error) {
+			return d.findElement(s, 10*time.Millisecond)
+		},
 		"findElementForTap": func(d *Driver, s flow.Selector) (*core.ElementInfo, error) {
 			return d.findElementForTap(s, 10*time.Millisecond)
 		},

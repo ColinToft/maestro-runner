@@ -339,11 +339,7 @@ func (d *Driver) assertVisible(step *flow.AssertVisibleStep) *core.CommandResult
 // RAF-based polling runs inside the browser at ~60fps — resolves within ~16ms of
 // element appearing, with a single CDP roundtrip.
 func (d *Driver) assertVisibleBrowser(sel flow.Selector, timeoutMs int) *core.CommandResult {
-	selectorType, selectorValue, unread := browserSelectorTypeValue(sel)
-	if unread != nil {
-		err := &flow.UnreadableFieldsError{Selector: sel.Describe(), Fields: unread}
-		return errorResult(err, err.Error())
-	}
+	selectorType, selectorValue := browserSelectorTypeValue(sel)
 	desc := sel.DescribeQuoted()
 
 	page := d.webView.rodPage()
@@ -401,11 +397,7 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 // RAF-based polling runs inside the browser at ~60fps — resolves within ~16ms of
 // element disappearing, with a single CDP roundtrip.
 func (d *Driver) assertNotVisibleBrowser(sel flow.Selector, timeoutMs int) *core.CommandResult {
-	selectorType, selectorValue, unread := browserSelectorTypeValue(sel)
-	if unread != nil {
-		err := &flow.UnreadableFieldsError{Selector: sel.Describe(), Fields: unread}
-		return errorResult(err, err.Error())
-	}
+	selectorType, selectorValue := browserSelectorTypeValue(sel)
 	desc := sel.DescribeQuoted()
 
 	page := d.webView.rodPage()

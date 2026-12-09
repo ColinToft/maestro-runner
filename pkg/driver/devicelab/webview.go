@@ -568,8 +568,8 @@ func (m *webViewManager) findWebOnceBrowser(sel flow.Selector) (core.Element, er
 	}
 
 	// Try JS helper first — single CDP roundtrip with visibility check.
-	selectorType, selectorValue, unread := browserSelectorTypeValue(sel)
-	if selectorType != "" && unread == nil {
+	selectorType, selectorValue := browserSelectorTypeValue(sel)
+	if selectorType != "" {
 		timedPage := page.Timeout(cdpCallTimeout)
 		obj, err := timedPage.Evaluate(
 			rod.Eval(`(type, value) => window.__maestro.findVisible(type, value)`,
@@ -602,17 +602,9 @@ func (m *webViewManager) findWebOnceBrowser(sel flow.Selector) (core.Element, er
 	return nil, err
 }
 
-// browserSelectorTypeValue is sel's (type, value) for the __maestro JS helper and the fields that lookup leaves unchecked.
-func browserSelectorTypeValue(sel flow.Selector) (string, string, []string) {
-	typ, value := webLookupKey(sel)
-	if typ == "" {
-		return "", "", nil
-	}
-	return typ, value, flow.CheckUnsupportedFields(&sel, flow.SelectorFieldSet(typ))
-}
-
-// webLookupKey is the field the WebView path finds sel by, and its value.
-func webLookupKey(sel flow.Selector) (string, string) {
+// browserSelectorTypeValue maps a flow.Selector to (type, value) for the
+// browser-side __maestro JS helper. Returns ("", "") for unsupported selectors.
+func browserSelectorTypeValue(sel flow.Selector) (string, string) {
 	switch {
 	case sel.CSS != "":
 		return "css", sel.CSS
@@ -676,10 +668,6 @@ const cdpCallTimeout = 3 * time.Second
 // findWebOnceInternal performs a single attempt to find an element via Rod/CDP.
 // All Rod calls are bounded by cdpCallTimeout — no CDP call can hang indefinitely.
 func (m *webViewManager) findWebOnceInternal(sel flow.Selector) (core.Element, error) {
-	typ, unread := webLookupUnread(sel)
-	if unread != nil {
-		return nil, &flow.UnreadableFieldsError{Selector: sel.Describe(), Fields: unread}
-	}
 	page := m.rodPage()
 	if page == nil {
 		return nil, fmt.Errorf("no CDP connection")
@@ -690,49 +678,34 @@ func (m *webViewManager) findWebOnceInternal(sel flow.Selector) (core.Element, e
 	// after cdpCallTimeout and fall through to native UiAutomator.
 	page = page.Timeout(cdpCallTimeout)
 
-	switch typ {
-	case "css":
+	switch {
+	case sel.CSS != "":
 		return m.findByCSS(page, sel)
-	case "testId":
+	case sel.TestID != "":
 		return m.findByCSSSelector(page, fmt.Sprintf("[data-testid=%q]", sel.TestID))
-	case "name":
+	case sel.Name != "":
 		return m.findByCSSSelector(page, fmt.Sprintf("[name=%q]", sel.Name))
-	case "placeholder":
+	case sel.Placeholder != "":
 		return m.findByCSSSelector(page, fmt.Sprintf("[placeholder=%q]", sel.Placeholder))
-	case "href":
+	case sel.Href != "":
 		return m.findByCSSSelector(page, fmt.Sprintf("[href*=%q]", sel.Href))
-	case "alt":
+	case sel.Alt != "":
 		return m.findByCSSSelector(page, fmt.Sprintf("[alt=%q]", sel.Alt))
-	case "title":
+	case sel.Title != "":
 		return m.findByCSSSelector(page, fmt.Sprintf("[title=%q]", sel.Title))
-	case "role":
+	case sel.Role != "":
 		return m.findByAXTree(page, sel.Text, sel.Role)
-	case "id":
+	case sel.ID != "":
 		return m.findByID(page, sel.ID)
-	case "text":
+	case sel.Text != "":
 		return m.findByText(page, sel.Text)
-	case "textContains":
+	case sel.TextContains != "":
 		return m.findByTextContains(page, sel.TextContains)
-	case "textRegex":
+	case sel.TextRegex != "":
 		return m.findByTextRegex(page, sel.TextRegex)
-	case "":
-		return nil, fmt.Errorf("no web-compatible selector")
 	default:
-		panic(fmt.Sprintf("webview: no lookup for selector field %q", typ))
+		return nil, fmt.Errorf("no web-compatible selector")
 	}
-}
-
-// webLookupUnread is sel's WebView lookup field and the fields it leaves unchecked; a role (AX) query also checks text.
-func webLookupUnread(sel flow.Selector) (string, []string) {
-	typ, _ := webLookupKey(sel)
-	if typ == "" {
-		return "", nil
-	}
-	reads := flow.SelectorFieldSet(typ)
-	if typ == "role" {
-		reads["text"] = true
-	}
-	return typ, flow.CheckUnsupportedFields(&sel, reads)
 }
 
 // findFocusedWeb returns the currently focused element in the WebView.
