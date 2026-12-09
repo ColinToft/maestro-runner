@@ -32,7 +32,13 @@ func refusalDriver(ran *[]string) *mockDriver {
 // runRefusalFlow runs f on driver and returns its result.
 func runRefusalFlow(t *testing.T, driver core.Driver, f flow.Flow) FlowResult {
 	t.Helper()
-	runner := New(driver, RunnerConfig{OutputDir: t.TempDir(), Artifacts: ArtifactNever, Device: report.Device{ID: "test", Platform: "ios"}})
+	return runRefusalFlowIn(t, t.TempDir(), driver, f)
+}
+
+// runRefusalFlowIn runs f on driver, reporting to outDir, and returns its result.
+func runRefusalFlowIn(t *testing.T, outDir string, driver core.Driver, f flow.Flow) FlowResult {
+	t.Helper()
+	runner := New(driver, RunnerConfig{OutputDir: outDir, Artifacts: ArtifactNever, Device: report.Device{ID: "test", Platform: "ios"}})
 	result, err := runner.Run(context.Background(), []flow.Flow{f})
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
@@ -97,7 +103,6 @@ func TestRefusalFailsTheFlowBeforeAnyStepRuns(t *testing.T) {
 		{"else branch", []flow.Step{back(), withElse(gate, unread())}, nil, nil, true},
 		{"else branch of a when: ruled out", []flow.Step{back(), withElse(onAndroid, unread())}, nil, nil, true},
 		{"runFlow when: ruled out by platform", []flow.Step{runFlow(checkedOn("Android"), unread()), back()}, nil, nil, false},
-		{"repeat while: ruled out by platform", []flow.Step{repeat(*onAndroid, unread()), back()}, nil, nil, false},
 		{"assertCondition ruled out by platform", []flow.Step{assertCond(checkedOn("Android")), back()}, nil, nil, false},
 		{"runFlow when: on its platform", []flow.Step{back(), runFlow(checkedOn("iOS"), back())}, nil, nil, true},
 		{"runFlow when: platform is a variable", []flow.Step{back(), runFlow(checkedOn("${P}"), back())}, nil, nil, true},
@@ -133,13 +138,133 @@ func TestRefusalFailsTheFlowBeforeAnyStepRuns(t *testing.T) {
 	}
 }
 
-// The refusal names the field.
-func TestRefusalNamesTheField(t *testing.T) {
+// The refusal names the file the step is written in, the step and the field.
+func TestRefusalNamesTheFileStepAndField(t *testing.T) {
 	yes := true
-	fr := &FlowRunner{driver: &mockDriver{readable: flow.SelectorFieldSet("id")}}
-	err := fr.checkReadable([]flow.Step{&flow.TapOnStep{Selector: flow.Selector{ID: "a", Focused: &yes}}}, "", map[string]bool{})
-	if err == nil || !strings.Contains(err.Error(), "focused") {
-		t.Fatalf("refusal = %v, want one naming focused", err)
+	fr := &FlowRunner{driver: &mockDriver{readable: flow.SelectorFieldSet("id")}, walked: map[string]bool{}}
+	step := &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: flow.Selector{ID: "a", Focused: &yes}}
+	err := fr.checkReadable([]flow.Step{step}, "flows/f.yaml")
+	if want := "flows/f.yaml: " + step.Describe() + ": "; err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "focused") {
+		t.Fatalf("refusal = %v, want one starting %q and naming focused", err, want)
+	}
+}
+
+// A repeat's while: that states only a platform: is a set condition: on
+// another platform its body neither is checked nor runs, and on its own
+// platform the body is checked and runs every iteration.
+func TestPlatformOnlyWhileGatesTheBody(t *testing.T) {
+	yes := true
+	repeat := func(platform string, body flow.Step) flow.Step {
+		return &flow.RepeatStep{BaseStep: flow.BaseStep{StepType: flow.StepRepeat}, Times: "2", While: flow.Condition{Platform: platform}, Steps: []flow.Step{body}}
+	}
+	back := &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}}
+	unread := &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: flow.Selector{ID: "a", Checked: &yes}}
+	cases := []struct {
+		name     string
+		platform string
+		body     flow.Step
+		wantRan  []string
+		refused  bool
+	}{
+		{"another platform: unreadable body neither checked nor run", "Android", unread, nil, false},
+		{"another platform: body does not run", "Android", back, nil, false},
+		{"its platform: unreadable body refused", "iOS", unread, nil, true},
+		{"its platform: body runs every iteration", "iOS", back, []string{"back", "back"}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var ran []string
+			r := runRefusalFlow(t, refusalDriver(&ran), flow.Flow{
+				SourcePath: "f.yaml",
+				Config:     flow.Config{Name: c.name},
+				Steps:      []flow.Step{repeat(c.platform, c.body)},
+			})
+			if c.refused != (r.Status == report.StatusFailed && strings.Contains(r.Error, "cannot read")) || (!c.refused && r.Status != report.StatusPassed) {
+				t.Errorf("flow = %v %q, want refused=%v", r.Status, r.Error, c.refused)
+			}
+			if strings.Join(ran, ",") != strings.Join(c.wantRan, ",") {
+				t.Errorf("ran %v, want %v", ran, c.wantRan)
+			}
+		})
+	}
+}
+
+// A refusal before any step runs marks every command of the flow skipped in the report.
+func TestRefusalReportsEveryCommandSkipped(t *testing.T) {
+	yes := true
+	back := func() flow.Step { return &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}} }
+	unread := &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: flow.Selector{ID: "a", Checked: &yes}}
+	outDir := t.TempDir()
+	var ran []string
+	r := runRefusalFlowIn(t, outDir, refusalDriver(&ran), flow.Flow{
+		SourcePath: "f.yaml",
+		Config:     flow.Config{Name: "skipped"},
+		Steps:      []flow.Step{back(), unread, back()},
+	})
+	if r.Status != report.StatusFailed {
+		t.Fatalf("flow = %v %q, want failed", r.Status, r.Error)
+	}
+	_, details, err := report.ReadReport(outDir)
+	if err != nil {
+		t.Fatalf("ReadReport() error = %v", err)
+	}
+	if len(details) != 1 || len(details[0].Commands) != 3 {
+		t.Fatalf("want 1 flow with 3 commands, got %+v", details)
+	}
+	for i, cmd := range details[0].Commands {
+		if cmd.Status != report.StatusSkipped {
+			t.Errorf("command %d (%s) status = %v, want skipped", i, cmd.YAML, cmd.Status)
+		}
+	}
+}
+
+// countingDriver counts, by selector id, the selectors it is asked to judge.
+type countingDriver struct {
+	*mockDriver
+	judged map[string]int
+}
+
+func (d *countingDriver) UnreadableFields(sel flow.Selector) []string {
+	d.judged[sel.ID]++
+	return d.mockDriver.UnreadableFields(sel)
+}
+
+// A flow file is checked once per flow, however its path is written and however
+// often it is loaded: one whose path is written out before the flow starts, one
+// whose path is a variable when it is first loaded.
+func TestFlowFileIsCheckedOncePerFlow(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "sub.yaml"), []byte("appId: x\n---\n- tapOn: {id: counted}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		path string
+		want int
+	}{
+		{"written path", "sub.yaml", 1},
+		{"variable path", "${SUB}", 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var ran []string
+			driver := &countingDriver{mockDriver: refusalDriver(&ran), judged: map[string]int{}}
+			run := &flow.RunFlowStep{BaseStep: flow.BaseStep{StepType: flow.StepRunFlow}, File: c.path}
+			r := runRefusalFlow(t, driver, flow.Flow{
+				SourcePath: filepath.Join(dir, "main.yaml"),
+				Config:     flow.Config{Name: c.name, Env: map[string]string{"SUB": "sub.yaml"}},
+				Steps:      []flow.Step{&flow.RepeatStep{BaseStep: flow.BaseStep{StepType: flow.StepRepeat}, Times: "3", Steps: []flow.Step{run}}},
+			})
+			if r.Status != report.StatusPassed {
+				t.Fatalf("flow = %v %q, want passed", r.Status, r.Error)
+			}
+			if len(ran) != 3 {
+				t.Errorf("ran %v, want the file's tap three times", ran)
+			}
+			if got := driver.judged["counted"]; got != c.want {
+				t.Errorf("file checked %d times, want %d", got, c.want)
+			}
+		})
 	}
 }
 
@@ -156,11 +281,30 @@ func TestRefusalInsideAFlowFile(t *testing.T) {
 	write("unread.yaml", "- back\n- tapOn: {id: a, checked: true}\n")
 	write("outer.yaml", "- back\n- runFlow: unread.yaml\n")
 	write("loop.yaml", "- back\n- runFlow: {when: {platform: Android}, file: loop.yaml}\n")
+	write("optional.yaml", "- back\n- runFlow: {file: \"${SUB}\", optional: true}\n- back\n")
 	runFile := func(path string) flow.Step {
 		return &flow.RunFlowStep{BaseStep: flow.BaseStep{StepType: flow.StepRunFlow}, File: path}
 	}
 	retryFile := func(path string) flow.Step {
 		return &flow.RetryStep{BaseStep: flow.BaseStep{StepType: flow.StepRetry}, MaxRetries: "3", File: path}
+	}
+	optional := func(s flow.Step) flow.Step {
+		switch s := s.(type) {
+		case *flow.RunFlowStep:
+			s.Optional = true
+		case *flow.RetryStep:
+			s.Optional = true
+		}
+		return s
+	}
+	inline := func(steps ...flow.Step) flow.Step {
+		return &flow.RunFlowStep{BaseStep: flow.BaseStep{StepType: flow.StepRunFlow}, Steps: steps}
+	}
+	retryInline := func(steps ...flow.Step) flow.Step {
+		return &flow.RetryStep{BaseStep: flow.BaseStep{StepType: flow.StepRetry}, MaxRetries: "3", Steps: steps}
+	}
+	repeat := func(steps ...flow.Step) flow.Step {
+		return &flow.RepeatStep{BaseStep: flow.BaseStep{StepType: flow.StepRepeat}, Times: "3", Steps: steps}
 	}
 	back := &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}}
 	cases := []struct {
@@ -175,6 +319,12 @@ func TestRefusalInsideAFlowFile(t *testing.T) {
 		{"file that names itself is walked once", runFile("loop.yaml"), nil, false},
 		{"runFlow file whose path is a variable", runFile("${SUB}"), []string{"back"}, true},
 		{"retry file whose path is a variable", retryFile("${SUB}"), []string{"back"}, true},
+		{"optional runFlow file whose path is a variable", optional(runFile("${SUB}")), []string{"back"}, true},
+		{"optional retry file whose path is a variable", optional(retryFile("${SUB}")), []string{"back"}, true},
+		{"optional variable-path runFlow inside an inline runFlow", inline(optional(runFile("${SUB}")), back), []string{"back"}, true},
+		{"optional variable-path runFlow inside an inline retry, not retried", retryInline(back, optional(runFile("${SUB}"))), []string{"back", "back"}, true},
+		{"optional variable-path runFlow inside a repeat", repeat(optional(runFile("${SUB}")), back), []string{"back"}, true},
+		{"optional variable-path runFlow inside a retry file", retryFile("optional.yaml"), []string{"back", "back"}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -182,7 +332,7 @@ func TestRefusalInsideAFlowFile(t *testing.T) {
 			r := runRefusalFlow(t, refusalDriver(&ran), flow.Flow{
 				SourcePath: filepath.Join(dir, "main.yaml"),
 				Config:     flow.Config{Name: c.name, Env: map[string]string{"SUB": "unread.yaml"}},
-				Steps:      []flow.Step{back, c.step},
+				Steps:      []flow.Step{back, c.step, back},
 			})
 			if !c.refused {
 				if r.Status != report.StatusPassed {
@@ -190,8 +340,9 @@ func TestRefusalInsideAFlowFile(t *testing.T) {
 				}
 				return
 			}
-			if r.Status != report.StatusFailed || !strings.Contains(r.Error, "cannot read") {
-				t.Errorf("flow = %v %q, want a refusal", r.Status, r.Error)
+			want := filepath.Join(dir, "unread.yaml") + ": tapOn: "
+			if r.Status != report.StatusFailed || !strings.Contains(r.Error, want) || !strings.Contains(r.Error, "cannot read") {
+				t.Errorf("flow = %v %q, want a refusal naming %q", r.Status, r.Error, want)
 			}
 			if strings.Join(ran, ",") != strings.Join(c.wantRan, ",") {
 				t.Errorf("ran %v before the refusal, want %v", ran, c.wantRan)

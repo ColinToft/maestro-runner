@@ -36,6 +36,10 @@ type FlowRunner struct {
 	waitForIdleTimeout int
 	// Active runFlow timeout label (e.g. "3s") for enriching sub-step errors
 	runFlowTimeout string
+	// Files checkReadable has walked, by resolved path; each is checked once per flow.
+	walked map[string]bool
+	// A file refused when loaded fails the flow, optional or not.
+	refused error
 }
 
 // Run executes the flow and returns the result.
@@ -160,7 +164,7 @@ func (fr *FlowRunner) Run() FlowResult {
 
 	// A step whose selector sets a field the driver would ignore fails the flow before any step runs.
 	hooks := append(append([]flow.Step{}, fr.flow.Config.OnFlowStart...), fr.flow.Config.OnFlowComplete...)
-	if err := fr.checkReadable(append(hooks, fr.flow.Steps...), fr.script.flowDir, map[string]bool{}); err != nil {
+	if err := fr.checkReadable(append(hooks, fr.flow.Steps...), fr.flow.SourcePath); err != nil {
 		return fr.failBeforeSteps(flowStart, err.Error())
 	}
 
@@ -181,7 +185,7 @@ func (fr *FlowRunner) Run() FlowResult {
 	if len(fr.flow.Config.OnFlowStart) > 0 {
 		for _, step := range fr.flow.Config.OnFlowStart {
 			result := fr.executeNestedStep(step)
-			if !result.Success && !step.IsOptional() {
+			if !result.Success && fr.stops(step) {
 				// onFlowStart failed - fail the flow
 				return fr.failBeforeSteps(flowStart, fmt.Sprintf("onFlowStart failed: %v", result.Error))
 			}
@@ -226,8 +230,7 @@ func (fr *FlowRunner) Run() FlowResult {
 
 		// Handle step result
 		if stepStatus == report.StatusFailed {
-			if step.IsOptional() {
-				// Optional step failure doesn't fail flow
+			if !fr.stops(step) {
 				continue
 			}
 			// Required step failed - skip remaining and fail flow
@@ -568,6 +571,7 @@ func (fr *FlowRunner) dispatch(step flow.Step, sink screenshotSink) *core.Comman
 
 // failBeforeSteps ends the flow as failed before its main steps run.
 func (fr *FlowRunner) failBeforeSteps(flowStart time.Time, errMsg string) FlowResult {
+	fr.flowWriter.SkipRemainingCommands(0)
 	fr.flowWriter.End(report.StatusFailed, errMsg)
 	if fr.config.OnFlowEnd != nil {
 		fr.config.OnFlowEnd(fr.detail.Name, false, time.Since(flowStart).Milliseconds(), errMsg)
@@ -587,45 +591,46 @@ func (fr *FlowRunner) failBeforeSteps(flowStart time.Time, errMsg string) FlowRe
 }
 
 // checkReadable returns the first refusal among every step that can run from
-// steps, whose files it loads where the path has no variable; one whose path
-// does is walked when loadFlowFile loads it. Selectors are judged as written:
-// a ${VAR} field counts as set.
-func (fr *FlowRunner) checkReadable(steps []flow.Step, dir string, walked map[string]bool) error {
+// steps, written in file, whose files it loads where the path has no variable;
+// one whose path does is walked when loadFlowFile loads it. Selectors are
+// judged as written: a ${VAR} field counts as set.
+func (fr *FlowRunner) checkReadable(steps []flow.Step, file string) error {
+	dir := filepath.Dir(file)
 	// A platform: that is a variable may match, so it rules nothing out.
 	ruledOut := func(c flow.Condition) bool { return !hasVariable(c.Platform) && conditionRuledOut(c, fr.driver) }
-	file := func(path string) error {
+	load := func(path string) error {
 		if hasVariable(path) {
 			return nil
 		}
 		path = resolveFlowPath(dir, path)
-		if walked[path] {
+		if fr.walked[path] {
 			return nil
 		}
-		walked[path] = true
+		fr.walked[path] = true
 		subFlow, err := flow.ParseFile(path)
 		if err != nil {
 			return nil // A file that does not parse runs no step; loading it reports the error.
 		}
-		return fr.checkReadable(subFlow.Steps, filepath.Dir(subFlow.SourcePath), walked)
+		return fr.checkReadable(subFlow.Steps, subFlow.SourcePath)
 	}
 	branch := func(steps []flow.Step, path string) error {
 		if len(steps) > 0 {
-			return fr.checkReadable(steps, dir, walked)
+			return fr.checkReadable(steps, file)
 		}
 		if path != "" {
-			return file(path)
+			return load(path)
 		}
 		return nil
 	}
 	for _, step := range steps {
 		if err := flow.UnsupportedFieldsError(step, fr.driver.UnreadableFields, ruledOut); err != nil {
-			return err
+			return fmt.Errorf("%s: %s: %w", file, step.Describe(), err)
 		}
 		var err error
 		switch s := step.(type) {
 		case *flow.RepeatStep:
-			if !ruledOut(s.While) {
-				err = fr.checkReadable(s.Steps, dir, walked)
+			if !(whileSet(s.While) && ruledOut(s.While)) {
+				err = fr.checkReadable(s.Steps, file)
 			}
 		case *flow.RetryStep:
 			err = branch(s.Steps, s.File)
@@ -647,7 +652,8 @@ func (fr *FlowRunner) checkReadable(steps []flow.Step, dir string, walked map[st
 // hasVariable reports whether s names a variable, which only expansion resolves.
 func hasVariable(s string) bool { return strings.Contains(s, "$") }
 
-// loadFlowFile parses a runFlow or retry file and checks it as Run checks the flow, before any of its steps run.
+// loadFlowFile parses a runFlow or retry file and checks it first unless Run
+// walked it (its path is a variable); a refusal fails the flow.
 func (fr *FlowRunner) loadFlowFile(path, what string) (*flow.Flow, *core.CommandResult) {
 	filePath := fr.script.ResolvePath(path)
 	subFlow, err := flow.ParseFile(filePath)
@@ -658,15 +664,27 @@ func (fr *FlowRunner) loadFlowFile(path, what string) (*flow.Flow, *core.Command
 			Message: fmt.Sprintf("Failed to parse %s: %s", what, filePath),
 		}
 	}
-	if err := fr.checkReadable(subFlow.Steps, filepath.Dir(subFlow.SourcePath), map[string]bool{}); err != nil {
-		return nil, &core.CommandResult{Success: false, Error: err, Message: err.Error()}
+	if !fr.walked[filePath] {
+		fr.walked[filePath] = true
+		if err := fr.checkReadable(subFlow.Steps, subFlow.SourcePath); err != nil {
+			fr.refused = err
+			return nil, &core.CommandResult{Success: false, Error: err, Message: err.Error()}
+		}
 	}
 	return subFlow, nil
 }
 
+// stops reports whether a failed step ends its sequence: one that is not optional does, and every one does after a refusal.
+func (fr *FlowRunner) stops(step flow.Step) bool { return !step.IsOptional() || fr.refused != nil }
+
+// whileSet reports whether a repeat's while: states a condition, which then gates every iteration.
+func whileSet(c flow.Condition) bool {
+	return c.Platform != "" || c.Visible != nil || c.NotVisible != nil || c.Script != ""
+}
+
 // executeRepeat handles repeat step execution.
 func (fr *FlowRunner) executeRepeat(step *flow.RepeatStep) *core.CommandResult {
-	hasWhile := step.While.Visible != nil || step.While.NotVisible != nil || step.While.Script != ""
+	hasWhile := whileSet(step.While)
 
 	defaultTimes := 1
 	if hasWhile && step.Times == "" {
@@ -697,7 +715,7 @@ func (fr *FlowRunner) executeRepeat(step *flow.RepeatStep) *core.CommandResult {
 		// Execute nested steps
 		for _, nestedStep := range step.Steps {
 			result := fr.executeNestedStep(nestedStep)
-			if !result.Success && !nestedStep.IsOptional() {
+			if !result.Success && fr.stops(nestedStep) {
 				return result
 			}
 		}
@@ -745,7 +763,10 @@ func (fr *FlowRunner) executeRetry(step *flow.RetryStep) *core.CommandResult {
 		success := true
 		for _, nestedStep := range step.Steps {
 			result := fr.executeNestedStep(nestedStep)
-			if !result.Success && !nestedStep.IsOptional() {
+			if !result.Success && fr.stops(nestedStep) {
+				if fr.refused != nil {
+					return result // A refusal is not retried.
+				}
 				lastErr = result.Error
 				success = false
 				break
@@ -832,7 +853,7 @@ func (fr *FlowRunner) executeRunFlow(step *flow.RunFlowStep) *core.CommandResult
 			}
 			lastStep = nestedStep.Describe()
 			result := fr.executeNestedStep(nestedStep)
-			if !result.Success && !nestedStep.IsOptional() {
+			if !result.Success && fr.stops(nestedStep) {
 				return fr.wrapRunFlowTimeout(result, step, lastStep, timeoutLimit)
 			}
 		}
@@ -913,7 +934,7 @@ func (fr *FlowRunner) executeRunFlowElse(step *flow.RunFlowStep) *core.CommandRe
 			}
 			lastStep = nestedStep.Describe()
 			result := fr.executeNestedStep(nestedStep)
-			if !result.Success && !nestedStep.IsOptional() {
+			if !result.Success && fr.stops(nestedStep) {
 				return fr.wrapRunFlowTimeout(result, step, lastStep, timeoutLimit)
 			}
 		}
@@ -1127,7 +1148,7 @@ func (fr *FlowRunner) executeSubFlow(subFlow flow.Flow) *core.CommandResult {
 		}
 
 		result := fr.executeNestedStep(step)
-		if !result.Success && !step.IsOptional() {
+		if !result.Success && fr.stops(step) {
 			return result
 		}
 	}
@@ -1157,6 +1178,9 @@ func (fr *FlowRunner) executeSubFlowWithRetry(subFlow flow.Flow, maxRetries int)
 				Success: true,
 				Message: fmt.Sprintf("Retry succeeded on attempt %d", attempt),
 			}
+		}
+		if fr.refused != nil {
+			return result // A refusal is not retried.
 		}
 		lastErr = result.Error
 	}
