@@ -41,8 +41,8 @@ type Driver interface {
 	SetContext(ctx context.Context)
 
 	// UnreadableFields names the fields of sel itself (not its nested relative
-	// selectors) that this driver would ignore, alone or in combination; the
-	// executor refuses a step for which it names any.
+	// selectors) outside the static set this driver reads; the executor refuses
+	// a step for which it names any.
 	UnreadableFields(sel flow.Selector) []string
 }
 

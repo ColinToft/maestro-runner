@@ -172,14 +172,18 @@ func (fr *FlowRunner) Run() FlowResult {
 	flowStatus := report.StatusPassed
 	var flowError string
 
-	// Execute onFlowComplete in defer (runs even on failure)
-	defer func() {
-		if len(fr.flow.Config.OnFlowComplete) > 0 {
-			for _, step := range fr.flow.Config.OnFlowComplete {
-				fr.executeNestedStep(step) // Ignore failures in cleanup
-			}
+	// onFlowComplete runs once: before the flow's status is set, or on the way out of a panic or early return.
+	completed := false
+	onFlowComplete := func() {
+		if completed {
+			return
 		}
-	}()
+		completed = true
+		for _, step := range fr.flow.Config.OnFlowComplete {
+			fr.executeNestedStep(step) // Ignore failures in cleanup
+		}
+	}
+	defer onFlowComplete()
 
 	// Execute onFlowStart hooks
 	if len(fr.flow.Config.OnFlowStart) > 0 {
@@ -271,6 +275,13 @@ func (fr *FlowRunner) Run() FlowResult {
 			flowStatus = report.StatusFailed
 			flowError = msg
 		}
+	}
+
+	onFlowComplete()
+	// A refused flow file fails the flow even from a cleanup hook.
+	if fr.refused != nil && flowStatus != report.StatusFailed {
+		flowStatus = report.StatusFailed
+		flowError = fr.refused.Error()
 	}
 
 	// Mark flow as complete. Pass the flow-level error so the report picks

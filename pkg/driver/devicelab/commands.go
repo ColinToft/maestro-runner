@@ -41,7 +41,9 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 	// selectors through this path gives them the same tree-signature
 	// settle that text selectors get (agent's findAndClick → findElement
 	// with settle=true), so id taps don't fire mid-animation.
-	if (step.Selector.Text != "" || step.Selector.ID != "") && step.Point == "" && !step.Selector.HasRelativeSelector() {
+	// The UiSelectors read id, text, css and states; any other field leaves the tap to findElementForTap.
+	if (step.Selector.Text != "" || step.Selector.ID != "") && step.Point == "" &&
+		flow.OnlyFields(step.Selector, "id", "text", "css", "enabled", "selected", "checked", "focused") {
 		// Browser mode: find via CDP and click via CDP
 		if d.isBrowserMode() {
 			return d.tapOnBrowser(step)
@@ -51,12 +53,10 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 		// match to its nearest clickable ancestor when .clickable(true) is set,
 		// so "tapOn: SIGN IN" hits the clickable login-button ViewGroup even
 		// when the text lives on a non-clickable TextView child.
-		clickableStrategies, _ := buildClickableOnlyStrategies(step.Selector)
-		allStrategies, err := buildSelectors(step.Selector, 0)
+		strategies, err := tapStrategies(step.Selector)
 		if err != nil {
 			return errorResult(err, fmt.Sprintf("Failed to build selectors: %v", err))
 		}
-		strategies := append(clickableStrategies, allStrategies...)
 		timeout := d.calculateTimeout(step.IsOptional(), step.TimeoutMs)
 		ctx, cancel := context.WithTimeout(d.parentContext(), timeout)
 		defer cancel()
@@ -453,22 +453,32 @@ func (d *Driver) inputText(step *flow.InputTextStep) *core.CommandResult {
 	}
 
 	if !step.Selector.IsEmpty() {
-		elem, _, err := d.findElementWithLazyRetry(step.Selector, step.IsOptional(), step.TimeoutMs)
+		elem, info, err := d.findElementWithLazyRetry(step.Selector, step.IsOptional(), step.TimeoutMs)
 		if err != nil {
 			return errorResult(err, fmt.Sprintf("Element not found: %v", err))
 		}
-		if elem != nil {
+		switch {
+		case elem != nil:
 			if err := elem.SendKeys(text); err != nil {
 				return errorResult(err, fmt.Sprintf("Failed to input text: %v", err))
 			}
-		} else if d.webView != nil && d.webView.isConnected() {
-			// Web element was found by Rod during polling — re-find for interaction
+		case info.MatchNote == webFinderNote:
+			// The web finder answered: re-find through Rod to type.
 			webElem, webErr := d.webView.findWebOnce(step.Selector)
 			if webErr != nil {
 				return errorResult(webErr, "Web element found but cannot interact")
 			}
 			if inputErr := webElem.Input(text); inputErr != nil {
 				return errorResult(inputErr, fmt.Sprintf("Failed to input text: %v", inputErr))
+			}
+		default:
+			// The page source answered with bounds only: focus the element, then type.
+			x, y := info.Bounds.Center()
+			if err := d.client.Click(x, y); err != nil {
+				return errorResult(err, fmt.Sprintf("Failed to focus element: %v", err))
+			}
+			if err := d.client.SendKeyActions(text); err != nil {
+				return errorResult(err, fmt.Sprintf("Failed to input text: %v", err))
 			}
 		}
 	} else {

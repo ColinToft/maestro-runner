@@ -974,46 +974,20 @@ func TestAppiumParsePercentageCoords(t *testing.T) {
 	}
 }
 
-// TestGetRelativeFilter tests relative filter extraction
-func TestAppiumGetRelativeFilter(t *testing.T) {
-	anchor := &flow.Selector{Text: "anchor"}
-
-	tests := []struct {
-		sel          flow.Selector
-		expectedType filterType
-	}{
-		{flow.Selector{Below: anchor}, filterBelow},
-		{flow.Selector{Above: anchor}, filterAbove},
-		{flow.Selector{LeftOf: anchor}, filterLeftOf},
-		{flow.Selector{RightOf: anchor}, filterRightOf},
-		{flow.Selector{ChildOf: anchor}, filterChildOf},
-		{flow.Selector{ContainsChild: anchor}, filterContainsChild},
-		{flow.Selector{InsideOf: anchor}, filterInsideOf},
-		{flow.Selector{}, filterNone},
-	}
-
-	for _, tc := range tests {
-		_, ft := getRelativeFilter(tc.sel)
-		if ft != tc.expectedType {
-			t.Errorf("Expected %v, got %v", tc.expectedType, ft)
-		}
-	}
-}
-
-// TestApplyRelativeFilter tests relative filter application
-func TestAppiumApplyRelativeFilter(t *testing.T) {
+// pageTree.Relate applies the relation it is given.
+func TestAppiumPageTreeRelateAppliesTheRelation(t *testing.T) {
 	anchor := &ParsedElement{Bounds: core.Bounds{X: 100, Y: 100, Width: 50, Height: 50}}
 	candidates := []*ParsedElement{
 		{Text: "Below", Bounds: core.Bounds{X: 100, Y: 200, Width: 50, Height: 50}},
 		{Text: "Above", Bounds: core.Bounds{X: 100, Y: 20, Width: 50, Height: 30}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterBelow)
+	result := pageTree{}.Relate(candidates, anchor, flow.RelBelow)
 	if len(result) != 1 || result[0].Text != "Below" {
 		t.Error("filterBelow failed")
 	}
 
-	result = applyRelativeFilter(candidates, anchor, filterAbove)
+	result = pageTree{}.Relate(candidates, anchor, flow.RelAbove)
 	if len(result) != 1 || result[0].Text != "Above" {
 		t.Error("filterAbove failed")
 	}
@@ -1069,7 +1043,7 @@ func TestAppiumFindElementRelativeBelow(t *testing.T) {
 		Below: &flow.Selector{Text: "Header"},
 	}
 
-	info, err := driver.findElementRelative(sel, 2*time.Second)
+	info, err := driver.findElement(sel, 2*time.Second)
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
 	}
@@ -1089,7 +1063,7 @@ func TestAppiumFindElementRelativeAbove(t *testing.T) {
 		Above: &flow.Selector{Text: "BelowButton"},
 	}
 
-	info, err := driver.findElementRelative(sel, 2*time.Second)
+	info, err := driver.findElement(sel, 2*time.Second)
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
 	}
@@ -1109,7 +1083,7 @@ func TestAppiumFindElementRelativeRightOf(t *testing.T) {
 		RightOf: &flow.Selector{Text: "LeftLabel"},
 	}
 
-	info, err := driver.findElementRelative(sel, 2*time.Second)
+	info, err := driver.findElement(sel, 2*time.Second)
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
 	}
@@ -1129,7 +1103,7 @@ func TestAppiumFindElementRelativeLeftOf(t *testing.T) {
 		LeftOf: &flow.Selector{Text: "RightButton"},
 	}
 
-	info, err := driver.findElementRelative(sel, 2*time.Second)
+	info, err := driver.findElement(sel, 2*time.Second)
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
 	}
@@ -1149,7 +1123,7 @@ func TestAppiumFindElementRelativeAnchorNotFound(t *testing.T) {
 		Below: &flow.Selector{Text: "NonExistentAnchor"},
 	}
 
-	_, err := driver.findElementRelative(sel, 500*time.Millisecond)
+	_, err := driver.findElement(sel, 500*time.Millisecond)
 	if err == nil {
 		t.Error("Expected error when anchor not found")
 	}
@@ -1166,13 +1140,13 @@ func TestAppiumFindElementRelativeNoMatch(t *testing.T) {
 		Below: &flow.Selector{Text: "Header"},
 	}
 
-	_, err := driver.findElementRelative(sel, 500*time.Millisecond)
+	_, err := driver.findElement(sel, 500*time.Millisecond)
 	if err == nil {
 		t.Error("Expected error when no element matches")
 	}
 }
 
-// TestFindElementRelativeWithElementsSuccess tests findElementRelativeWithElements
+// TestFindElementRelativeWithElementsSuccess tests flow.Resolve over a parsed source
 func TestFindElementRelativeWithElementsSuccess(t *testing.T) {
 	server := mockAppiumServerForRelativeElements()
 	defer server.Close()
@@ -1187,7 +1161,7 @@ func TestFindElementRelativeWithElementsSuccess(t *testing.T) {
 		Below: &flow.Selector{Text: "Header"},
 	}
 
-	info, err := driver.findElementRelativeWithElements(sel, elements, platform)
+	info, err := flow.Resolve(pageTree{elements, platform}, sel)
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
 	}
@@ -1209,7 +1183,7 @@ func TestFindElementRelativeWithElementsIndex(t *testing.T) {
 		Index: "0",
 	}
 
-	info, err := driver.findElementRelativeWithElements(sel, elements, platform)
+	info, err := flow.Resolve(pageTree{elements, platform}, sel)
 	if err != nil {
 		t.Fatalf("Expected success with index, got: %v", err)
 	}
@@ -1231,7 +1205,7 @@ func TestFindElementRelativeWithElementsNegativeIndex(t *testing.T) {
 		Index: "-1", // Last element
 	}
 
-	info, err := driver.findElementRelativeWithElements(sel, elements, platform)
+	info, err := flow.Resolve(pageTree{elements, platform}, sel)
 	if err != nil {
 		t.Fatalf("Expected success with negative index, got: %v", err)
 	}
@@ -1255,7 +1229,7 @@ func TestFindElementRelativeWithElementsContainsDescendants(t *testing.T) {
 		},
 	}
 
-	info, err := driver.findElementRelativeWithElements(sel, elements, platform)
+	info, err := flow.Resolve(pageTree{elements, platform}, sel)
 	if err != nil {
 		t.Fatalf("Expected success with containsDescendants, got: %v", err)
 	}
@@ -1281,7 +1255,7 @@ func TestFindElementRelativeWithNestedRelative(t *testing.T) {
 		},
 	}
 
-	info, err := driver.findElementRelativeWithElements(sel, elements, platform)
+	info, err := flow.Resolve(pageTree{elements, platform}, sel)
 	if err != nil {
 		t.Fatalf("Expected success with nested relative, got: %v", err)
 	}
@@ -1429,7 +1403,7 @@ func TestAppiumApplyRelativeFilterLeftOf(t *testing.T) {
 		{Text: "Right", Bounds: core.Bounds{X: 300, Y: 100, Width: 50, Height: 50}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterLeftOf)
+	result := pageTree{}.Relate(candidates, anchor, flow.RelLeftOf)
 	if len(result) != 1 || result[0].Text != "Left" {
 		t.Error("filterLeftOf failed")
 	}
@@ -1443,7 +1417,7 @@ func TestAppiumApplyRelativeFilterRightOf(t *testing.T) {
 		{Text: "Right", Bounds: core.Bounds{X: 200, Y: 100, Width: 50, Height: 50}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterRightOf)
+	result := pageTree{}.Relate(candidates, anchor, flow.RelRightOf)
 	if len(result) != 1 || result[0].Text != "Right" {
 		t.Error("filterRightOf failed")
 	}
@@ -1457,7 +1431,7 @@ func TestAppiumApplyRelativeFilterChildOf(t *testing.T) {
 		{Text: "Outside", Bounds: core.Bounds{X: 500, Y: 500, Width: 100, Height: 100}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterChildOf)
+	result := pageTree{}.Relate(candidates, anchor, flow.RelChildOf)
 	if len(result) != 1 || result[0].Text != "Inside" {
 		t.Error("filterChildOf failed")
 	}
@@ -1471,7 +1445,7 @@ func TestAppiumApplyRelativeFilterContainsChild(t *testing.T) {
 		{Text: "Other", Bounds: core.Bounds{X: 500, Y: 500, Width: 100, Height: 100}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterContainsChild)
+	result := pageTree{}.Relate(candidates, anchor, flow.RelContainsChild)
 	if len(result) != 1 || result[0].Text != "Container" {
 		t.Error("filterContainsChild failed")
 	}
@@ -1485,24 +1459,20 @@ func TestAppiumApplyRelativeFilterInsideOf(t *testing.T) {
 		{Text: "Outside", Bounds: core.Bounds{X: 500, Y: 500, Width: 100, Height: 100}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterInsideOf)
+	result := pageTree{}.Relate(candidates, anchor, flow.RelInsideOf)
 	if len(result) != 1 || result[0].Text != "Inside" {
 		t.Error("filterInsideOf failed")
 	}
 }
 
-// TestApplyRelativeFilterNone tests filterNone (returns all)
-func TestAppiumApplyRelativeFilterNone(t *testing.T) {
-	anchor := &ParsedElement{Bounds: core.Bounds{X: 100, Y: 100, Width: 50, Height: 50}}
-	candidates := []*ParsedElement{
-		{Text: "One", Bounds: core.Bounds{X: 50, Y: 50, Width: 50, Height: 50}},
-		{Text: "Two", Bounds: core.Bounds{X: 200, Y: 200, Width: 50, Height: 50}},
-	}
-
-	result := applyRelativeFilter(candidates, anchor, filterNone)
-	if len(result) != 2 {
-		t.Error("filterNone should return all candidates")
-	}
+// pageTree.Relate panics on a relation it does not know rather than keep every candidate.
+func TestAppiumPageTreeRelatePanicsOnUnknownRelation(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("Relate kept the candidates for an unknown relation")
+		}
+	}()
+	pageTree{}.Relate([]*ParsedElement{{Text: "One"}}, &ParsedElement{}, flow.Relation(99))
 }
 
 // TestScrollUntilVisibleSuccess tests scrollUntilVisible

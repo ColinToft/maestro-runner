@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -222,37 +221,27 @@ func (s *Selector) HasRelativeSelector() bool {
 		s.InsideOf != nil
 }
 
-// HasNonZeroIndex returns true if the selector has an index that is not zero.
-// Used to route element finding through page source (which returns all matches)
-// instead of native APIs (which return a single match).
+// HasNonZeroIndex reports whether the selector sets an index other than 0,
+// one only a finder that sees every match (and refuses a bad index) can read.
 func (s *Selector) HasNonZeroIndex() bool {
 	if s.Index == "" {
 		return false
 	}
-	idx, err := strconv.Atoi(s.Index)
-	return err == nil && idx != 0
+	idx, err := ParseIndex(s.Index)
+	return err != nil || idx != 0
 }
 
-// EffectiveNth returns the integer index to use when picking among multiple
-// matches, unifying the mobile-style `index` (string) and web-style `nth`
-// (int) selectors. When both are set, `nth` wins (it's already typed and was
-// the original web spelling). Negative or unparseable values are treated as 0.
-//
-// This lets the web driver accept the same `index: N` syntax that flows on
-// Android/iOS use, instead of forcing users to remember a separate `nth` field
-// per platform.
-func (s *Selector) EffectiveNth() int {
+// EffectiveNth returns the index to pick among matches, unifying the
+// mobile-style `index` (string) and web-style `nth` (int); `nth` wins when both
+// are set. A negative index counts from the last match.
+func (s *Selector) EffectiveNth() (int, error) {
 	if s.Nth > 0 {
-		return s.Nth
+		return s.Nth, nil
 	}
 	if s.Index == "" {
-		return 0
+		return 0, nil
 	}
-	idx, err := strconv.Atoi(strings.TrimSpace(s.Index))
-	if err != nil || idx < 0 {
-		return 0
-	}
-	return idx
+	return ParseIndex(s.Index)
 }
 
 // Describe returns a human-readable description.
@@ -399,37 +388,14 @@ func FieldsOutside(sel Selector, readable map[string]bool) []string {
 	return outside
 }
 
-// relativeAnchorFields are the anchors appium's relative resolver picks one of, in their order.
-var relativeAnchorFields = []string{"below", "above", "leftOf", "rightOf", "childOf", "containsChild", "insideOf"}
-
-// RelativeResolverIgnores returns the fields of a relative sel that appium's
-// page-source resolver ignores: every anchor but the one they pick, and the
-// states when no text, id or size picks the candidates.
-func RelativeResolverIgnores(sel Selector) []string {
-	if !sel.HasRelativeSelector() {
-		return nil
-	}
-	anchor := FirstSet(sel, relativeAnchorFields)
-	statesRead := sel.Text != "" || sel.ID != "" || sel.Width > 0 || sel.Height > 0
-	var ignored []string
+// OnlyFields reports whether every field sel itself sets is one of fields: the guard of a fast path that reads only those.
+func OnlyFields(sel Selector, fields ...string) bool {
 	for _, name := range SetFields(sel) {
-		isState := name == "enabled" || name == "selected" || name == "checked" || name == "focused"
-		if (slices.Contains(relativeAnchorFields, name) && name != anchor) || (isState && !statesRead) {
-			ignored = append(ignored, name)
+		if !slices.Contains(fields, name) {
+			return false
 		}
 	}
-	return ignored
-}
-
-// FirstSet returns the first field in order that sel sets, or "" if it sets none of them.
-func FirstSet(sel Selector, order []string) string {
-	set := SetFields(sel)
-	for _, name := range order {
-		if slices.Contains(set, name) {
-			return name
-		}
-	}
-	return ""
+	return true
 }
 
 // CheckUnsupportedFields returns the fields that unreadable reports for sel

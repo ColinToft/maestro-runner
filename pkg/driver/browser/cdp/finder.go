@@ -87,9 +87,16 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*rod.Element, *core.Element
 		if len(matches) == 0 {
 			continue
 		}
-		nth := sel.EffectiveNth()
-		if nth >= len(matches) {
-			return nil, nil, fmt.Errorf("%w at nth=%d: only %d match", errNotFound, nth, len(matches))
+		want, err := sel.EffectiveNth()
+		if err != nil {
+			return nil, nil, err
+		}
+		nth := want
+		if nth < 0 {
+			nth += len(matches)
+		}
+		if nth < 0 || nth >= len(matches) {
+			return nil, nil, fmt.Errorf("%w at nth=%d: only %d match", errNotFound, want, len(matches))
 		}
 		return matches[nth], d.elementInfo(matches[nth]), nil
 	}
@@ -126,7 +133,7 @@ func (d *Driver) searches(sel flow.Selector) ([]search, error) {
 		return []search{func() (rod.Elements, error) { return d.findByAXTree(text, sel.Role, nil) }}, nil
 	case text != "" && looksLikeRegex(text):
 		return d.regexSearches(text)
-	case text != "" && sel.EffectiveNth() > 0:
+	case text != "" && (sel.HasNonZeroIndex() || sel.Nth > 0):
 		// AX queries do not reach iframes or shadow roots, which an index must count.
 		return []search{func() (rod.Elements, error) { return d.findByJS(`(t) => window.__maestro.findAllByText(t)`, text) }}, nil
 	case text != "":

@@ -26,7 +26,7 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 	}
 
 	// Handle keyboard key names — iOS keyboard buttons aren't reliably findable via WDA
-	if step.Selector.Text != "" {
+	if step.Selector.Text != "" && flow.OnlyFields(step.Selector, "text") {
 		if keyChar := iosKeyboardKey(step.Selector.Text); keyChar != "" {
 			if err := d.client.SendKeys(keyChar, 0); err != nil {
 				return errorResult(err, fmt.Sprintf("Failed to send key: %s", step.Selector.Text))
@@ -230,11 +230,14 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 		// counts as present, so the flow no longer needs to scroll it into
 		// view before asserting absence.
 		exists, err := d.existsInFullTree(step.Selector)
-		if err != nil || !exists {
+		if err == nil && !exists {
 			return successResult("Element is not visible", nil)
 		}
 
 		if time.Now().After(deadline) {
+			if err != nil {
+				return errorResult(err, fmt.Sprintf("Could not read the page source: %s", selectorDesc(step.Selector)))
+			}
 			return errorResult(fmt.Errorf("element is visible"), fmt.Sprintf("Element should not be visible: %s", selectorDesc(step.Selector)))
 		}
 

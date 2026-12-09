@@ -502,7 +502,7 @@ func TestBuildStateFilters(t *testing.T) {
 		Checked:  &checked,
 	}
 
-	filters := buildStateFilters(sel)
+	filters := uiautomator2.StateFilters(sel)
 
 	if !strings.Contains(filters, ".enabled(true)") {
 		t.Error("missing enabled filter")
@@ -520,7 +520,7 @@ func TestBuildStateFilters(t *testing.T) {
 
 func TestBuildStateFiltersEmpty(t *testing.T) {
 	sel := flow.Selector{}
-	filters := buildStateFilters(sel)
+	filters := uiautomator2.StateFilters(sel)
 	if filters != "" {
 		t.Errorf("expected empty string, got %q", filters)
 	}

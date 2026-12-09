@@ -54,13 +54,12 @@ func TestRelativeSelectorReadsEveryAnchorAndState(t *testing.T) {
 		{"an indexed anchor", flow.Selector{Text: "Alpha", Below: &flow.Selector{Text: "^(Header|Beta)$", Index: "1"}}, ""},
 	}
 	for _, c := range cases {
-		info, err := (&Driver{}).resolveRelativeSelector(c.sel, all)
 		got := ""
-		if err == nil {
-			got = info.Text
+		if el, err := flow.Resolve(pageTree(all), c.sel); err == nil {
+			got = el.Label
 		}
 		if got != c.want {
-			t.Errorf("%s: found %q (%v), want %q", c.name, got, err, c.want)
+			t.Errorf("%s: found %q, want %q", c.name, got, c.want)
 		}
 	}
 }

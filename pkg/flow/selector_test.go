@@ -657,8 +657,8 @@ func TestSelector_HasNonZeroIndex(t *testing.T) {
 		{"positive index", "1", true},
 		{"negative index", "-1", true},
 		{"large index", "99", true},
-		{"non-numeric index", "abc", false},
-		{"variable reference", "${idx}", false},
+		{"non-numeric index", "abc", true},
+		{"variable reference", "${idx}", true},
 	}
 
 	for _, tt := range tests {
@@ -672,28 +672,32 @@ func TestSelector_HasNonZeroIndex(t *testing.T) {
 	}
 }
 
+// EffectiveNth reads nth before index, counts a negative index from the end,
+// and refuses an index that is no integer rather than read it as 0.
 func TestSelector_EffectiveNth(t *testing.T) {
 	tests := []struct {
-		name  string
-		index string
-		nth   int
-		want  int
+		name    string
+		index   string
+		nth     int
+		want    int
+		wantErr bool
 	}{
 		{name: "both unset", want: 0},
 		{name: "nth set, no index", nth: 2, want: 2},
 		{name: "index set as string, no nth", index: "3", want: 3},
-		{name: "index set with whitespace", index: "  4  ", want: 4},
 		{name: "both set: nth wins", nth: 5, index: "9", want: 5},
 		{name: "index zero, nth zero", index: "0", nth: 0, want: 0},
-		{name: "negative index treated as 0", index: "-1", want: 0},
-		{name: "non-numeric index treated as 0", index: "abc", want: 0},
-		{name: "variable reference treated as 0", index: "${idx}", want: 0},
+		{name: "negative index kept", index: "-1", want: -1},
+		{name: "index with whitespace refused", index: "  4  ", wantErr: true},
+		{name: "non-numeric index refused", index: "abc", wantErr: true},
+		{name: "variable reference refused", index: "${idx}", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := Selector{Nth: tt.nth, Index: tt.index}
-			if got := s.EffectiveNth(); got != tt.want {
-				t.Errorf("EffectiveNth() = %d, want %d", got, tt.want)
+			got, err := s.EffectiveNth()
+			if (err != nil) != tt.wantErr || (!tt.wantErr && got != tt.want) {
+				t.Errorf("EffectiveNth() = %d, %v; want %d, error %v", got, err, tt.want, tt.wantErr)
 			}
 		})
 	}
@@ -996,9 +1000,9 @@ func TestCheckUnsupportedFieldsJudgesEachSelectorAlone(t *testing.T) {
 	}
 }
 
-// SetFields names a selector's own set fields in field order; FirstSet picks
-// the earliest of an order that the selector sets.
-func TestSetFieldsAndFirstSet(t *testing.T) {
+// SetFields names a selector's own set fields in field order; OnlyFields holds
+// when every one of them is among the fields given.
+func TestSetFieldsAndOnlyFields(t *testing.T) {
 	sel := Selector{Role: "button", Text: "Save", CSS: ".b", Below: &Selector{ID: "x"}}
 	if got, want := SetFields(sel), []string{"text", "css", "role", "below"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("SetFields = %v, want %v", got, want)
@@ -1006,19 +1010,20 @@ func TestSetFieldsAndFirstSet(t *testing.T) {
 	if got := SetFields(Selector{}); got != nil {
 		t.Errorf("SetFields(empty) = %v, want nil", got)
 	}
-	order := []string{"css", "role", "id", "text"}
 	for _, c := range []struct {
-		sel  Selector
-		want string
+		sel    Selector
+		fields []string
+		want   bool
 	}{
-		{sel, "css"},
-		{Selector{Role: "button", Text: "Save"}, "role"},
-		{Selector{Text: "Save", ID: "a"}, "id"},
-		{Selector{Enabled: boolPtr(true)}, ""},
-		{Selector{}, ""},
+		{Selector{Text: "Save"}, []string{"text"}, true},
+		{Selector{Text: "Save", Enabled: boolPtr(true)}, []string{"text", "enabled"}, true},
+		{Selector{Text: "Save", Enabled: boolPtr(true)}, []string{"text"}, false},
+		{Selector{Text: "Save", Width: 5}, []string{"text", "enabled"}, false},
+		{Selector{Text: "Save", Below: &Selector{ID: "x"}}, []string{"text"}, false},
+		{Selector{}, []string{"text"}, true},
 	} {
-		if got := FirstSet(c.sel, order); got != c.want {
-			t.Errorf("FirstSet(%s) = %q, want %q", c.sel.Describe(), got, c.want)
+		if got := OnlyFields(c.sel, c.fields...); got != c.want {
+			t.Errorf("OnlyFields(%v, %v) = %v, want %v", SetFields(c.sel), c.fields, got, c.want)
 		}
 	}
 }
@@ -1172,32 +1177,6 @@ func TestUnsupportedFieldsError(t *testing.T) {
 		}
 		if err != nil && !strings.Contains(err.Error(), "cannot read") {
 			t.Errorf("%s: error %q does not say what it cannot read", c.name, err)
-		}
-	}
-}
-
-// The native relative resolvers apply one anchor, the first in their order,
-// and read states only when text, id or size picks the candidates.
-func TestRelativeResolverIgnores(t *testing.T) {
-	yes := true
-	a := &Selector{Text: "a"}
-	cases := []struct {
-		name string
-		sel  Selector
-		want []string
-	}{
-		{"not relative", Selector{Enabled: &yes, Text: "x"}, nil},
-		{"one anchor with text and a state", Selector{Text: "x", Enabled: &yes, Below: a}, nil},
-		{"one anchor with a size and a state", Selector{Width: 5, Checked: &yes, Below: a}, nil},
-		{"states beside an anchor alone", Selector{Enabled: &yes, Focused: &yes, Below: a}, []string{"enabled", "focused"}},
-		{"state beside containsDescendants alone", Selector{Selected: &yes, ContainsDescendants: []*Selector{a}}, []string{"selected"}},
-		{"below and above", Selector{Text: "x", Below: a, Above: a}, []string{"above"}},
-		{"childOf picked after rightOf", Selector{Text: "x", ChildOf: a, RightOf: a}, []string{"childOf"}},
-		{"containsDescendants is applied beside an anchor", Selector{Text: "x", InsideOf: a, ContainsDescendants: []*Selector{a}}, nil},
-	}
-	for _, c := range cases {
-		if got := RelativeResolverIgnores(c.sel); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: RelativeResolverIgnores = %v, want %v", c.name, got, c.want)
 		}
 	}
 }

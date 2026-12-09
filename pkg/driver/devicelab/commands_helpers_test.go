@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1346,35 +1345,6 @@ func TestEscapeUIAutomatorString(t *testing.T) {
 }
 
 // =============================================================================
-// buildStateFilters
-// =============================================================================
-
-func TestBuildStateFilters(t *testing.T) {
-	tr, fa := true, false
-	cases := []struct {
-		name string
-		sel  flow.Selector
-		want string
-	}{
-		{"empty", flow.Selector{}, ""},
-		{"enabled=true", flow.Selector{Enabled: &tr}, ".enabled(true)"},
-		{"enabled=false", flow.Selector{Enabled: &fa}, ".enabled(false)"},
-		{"selected=true", flow.Selector{Selected: &tr}, ".selected(true)"},
-		{"checked=true", flow.Selector{Checked: &tr}, ".checked(true)"},
-		{"focused=true", flow.Selector{Focused: &tr}, ".focused(true)"},
-		{"multi", flow.Selector{Enabled: &tr, Selected: &fa},
-			".enabled(true).selected(false)"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := buildStateFilters(c.sel); got != c.want {
-				t.Errorf("got %q, want %q", got, c.want)
-			}
-		})
-	}
-}
-
-// =============================================================================
 // calculateTimeout
 // =============================================================================
 
@@ -2444,46 +2414,29 @@ func TestTravel_ShellError(t *testing.T) {
 }
 
 // =============================================================================
-// relativeAnchors / applyRelativeFilter
+// pageTree.Relate
 // =============================================================================
 
-// relativeAnchors lists every relative selector a selector sets, each with its filter.
-func TestRelativeAnchors(t *testing.T) {
-	anchor := &flow.Selector{Text: "anchor"}
-	all := flow.Selector{Below: anchor, Above: anchor, LeftOf: anchor, RightOf: anchor, ChildOf: anchor, ContainsChild: anchor, InsideOf: anchor}
-	var got []relativeFilterType
-	for _, a := range relativeAnchors(all) {
-		got = append(got, a.filter)
-	}
-	want := []relativeFilterType{filterBelow, filterAbove, filterLeftOf, filterRightOf, filterChildOf, filterContainsChild, filterInsideOf}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("relativeAnchors = %v, want %v", got, want)
-	}
-	if got := relativeAnchors(flow.Selector{}); got != nil {
-		t.Errorf("relativeAnchors without a relative selector = %v, want none", got)
-	}
-}
-
-func TestApplyRelativeFilter(t *testing.T) {
+func TestPageTreeRelateAppliesEachRelation(t *testing.T) {
 	anchor := makeElement(0, 100, 50, 50, 0)
 	below := makeElement(0, 200, 10, 10, 0)
 	above := makeElement(0, 50, 10, 10, 0)
 	elems := []*ParsedElement{below, above}
 
 	cases := []struct {
-		ft     relativeFilterType
+		ft     flow.Relation
 		expect int
 	}{
-		{filterBelow, 1},         // only "below"
-		{filterAbove, 1},         // only "above"
-		{filterLeftOf, 0},        // none have a smaller right edge than anchor.left=0
-		{filterRightOf, 0},
-		{filterChildOf, 0},
-		{filterContainsChild, 0},
-		{filterInsideOf, 0},
+		{flow.RelBelow, 1},         // only "below"
+		{flow.RelAbove, 1},         // only "above"
+		{flow.RelLeftOf, 0},        // none have a smaller right edge than anchor.left=0
+		{flow.RelRightOf, 0},
+		{flow.RelChildOf, 0},
+		{flow.RelContainsChild, 0},
+		{flow.RelInsideOf, 0},
 	}
 	for _, c := range cases {
-		got := applyRelativeFilter(elems, anchor, c.ft)
+		got := pageTree(elems).Relate(elems, anchor, c.ft)
 		if len(got) != c.expect {
 			t.Errorf("filter %v: got %d results, want %d", c.ft, len(got), c.expect)
 		}

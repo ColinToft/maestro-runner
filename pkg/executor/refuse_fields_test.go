@@ -379,3 +379,25 @@ func TestOnFlowCompleteRunsWhenAStepPanics(t *testing.T) {
 		t.Errorf("onFlowComplete did not run")
 	}
 }
+
+// A variable-path flow file refused inside onFlowComplete fails the flow too.
+func TestRefusalInsideOnFlowCompleteFailsTheFlow(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "unread.yaml"), []byte("appId: x\n---\n- tapOn: {id: a, checked: true}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	back := &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}}
+	cleanup := &flow.RunFlowStep{BaseStep: flow.BaseStep{StepType: flow.StepRunFlow, Optional: true}, File: "${SUB}"}
+	var ran []string
+	r := runRefusalFlow(t, refusalDriver(&ran), flow.Flow{
+		SourcePath: filepath.Join(dir, "main.yaml"),
+		Config:     flow.Config{Name: "cleanup", Env: map[string]string{"SUB": "unread.yaml"}, OnFlowComplete: []flow.Step{cleanup}},
+		Steps:      []flow.Step{back},
+	})
+	if r.Status != report.StatusFailed || !strings.Contains(r.Error, "cannot read") {
+		t.Errorf("flow = %v %q, want the refusal", r.Status, r.Error)
+	}
+	if strings.Join(ran, ",") != "back" {
+		t.Errorf("ran %v, want only the main step", ran)
+	}
+}

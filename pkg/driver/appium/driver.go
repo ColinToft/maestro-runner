@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -235,22 +234,13 @@ var readableFields = map[string]map[string]bool{
 	),
 }
 
-// UnreadableFields implements core.Driver: fields outside the platform's set,
-// and what flow.RelativeResolverIgnores names; a native find answers only a
-// selector that sets nothing but its one field.
+// UnreadableFields implements core.Driver: any field outside the platform's set, in any combination.
 func (d *Driver) UnreadableFields(sel flow.Selector) []string {
 	fields, ok := readableFields[d.platform]
 	if !ok {
 		panic(fmt.Sprintf("appium: no selector fields for platform %q", d.platform))
 	}
-	relative := flow.RelativeResolverIgnores(sel)
-	var unread []string
-	for _, name := range flow.SetFields(sel) {
-		if !fields[name] || slices.Contains(relative, name) {
-			unread = append(unread, name)
-		}
-	}
-	return unread
+	return flow.FieldsOutside(sel, fields)
 }
 
 // GetPlatformInfo implements core.Driver.
@@ -324,17 +314,7 @@ func (d *Driver) findElement(sel flow.Selector, timeout time.Duration) (*core.El
 		timeout = d.getFindTimeout()
 	}
 
-	// Check if selector has relative components
-	if sel.HasRelativeSelector() {
-		return d.findElementRelative(sel, timeout)
-	}
-
-	// Index selectors need page source (native APIs return single match)
-	if sel.HasNonZeroIndex() {
-		return d.findElementByPageSourceWithPolling(sel, timeout)
-	}
-
-	// Simple selector - try Appium's native find
+	// findElementDirect sends every selector its native finds cannot read whole to the page source.
 	deadline := time.Now().Add(timeout)
 
 	for {
@@ -361,7 +341,7 @@ func (d *Driver) findElement(sel flow.Selector, timeout time.Duration) (*core.El
 // Uses UiAutomator selectors for Android (fast) instead of page source parsing (slow).
 func (d *Driver) findElementDirect(sel flow.Selector) (*core.ElementInfo, error) {
 	// Try ID first
-	if sel.ID != "" && setsOnly(sel, "id") {
+	if sel.ID != "" && flow.OnlyFields(sel, "id") {
 		if d.platform == "ios" {
 			if looksLikeRegex(sel.ID) {
 				// Use predicate string with MATCHES for regex patterns
@@ -394,7 +374,7 @@ func (d *Driver) findElementDirect(sel flow.Selector) (*core.ElementInfo, error)
 	}
 
 	// Try text using native platform strategies (fast)
-	if sel.Text != "" && setsOnly(sel, "text") {
+	if sel.Text != "" && flow.OnlyFields(sel, "text") {
 		if d.platform == "ios" {
 			// iOS: use -ios predicate string (check label, name, and value to match page source behavior)
 			escaped := escapeIOSPredicateString(sel.Text)
@@ -454,11 +434,6 @@ func (d *Driver) findElementDirect(sel flow.Selector) (*core.ElementInfo, error)
 	return d.findElementByPageSource(sel)
 }
 
-// setsOnly reports whether sel sets no field but field, the one a native lookup checks.
-func setsOnly(sel flow.Selector, field string) bool {
-	return slices.Equal(flow.SetFields(sel), []string{field})
-}
-
 // escapeUIAutomatorString escapes only double quotes for UiAutomator string.
 // Used when the text is already a regex pattern - backslashes are NOT escaped
 // to preserve regex metacharacters like \d, \w, etc.
@@ -495,40 +470,12 @@ func (d *Driver) findElementByPageSource(sel flow.Selector) (*core.ElementInfo, 
 	}
 	d.platform = platform
 
-	// Filter by selector
-	candidates := FilterBySelector(elements, sel, platform)
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("no elements match selector")
+	selected, err := flow.Resolve(pageTree{elements, platform}, sel)
+	if err != nil {
+		return nil, err
 	}
-
-	// Prioritize clickable, then select by index or deepest
-	candidates = SortClickableFirst(candidates)
-	selected := SelectByIndex(candidates, sel.Index)
-
-	// If element isn't clickable, try to find a clickable parent
-	// This handles React Native pattern where text nodes aren't clickable but containers are
-	clickableElem := GetClickableElement(selected)
-
-	return elementToInfoWithClickable(selected, clickableElem, platform), nil
-}
-
-// findElementByPageSourceWithPolling finds element by page source with deadline-based polling.
-func (d *Driver) findElementByPageSourceWithPolling(sel flow.Selector, timeout time.Duration) (*core.ElementInfo, error) {
-	deadline := time.Now().Add(timeout)
-	for {
-		if err := d.parentContext().Err(); err != nil {
-			return nil, fmt.Errorf("element '%s' not found: %w", sel.Describe(), err)
-		}
-
-		info, err := d.findElementByPageSource(sel)
-		if err == nil {
-			return info, nil
-		}
-		if time.Now().After(deadline) {
-			return nil, err
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+	// A tap lands on the element's clickable parent.
+	return elementToInfoWithClickable(selected, GetClickableElement(selected), platform), nil
 }
 
 // findElementForTap finds an element for tap commands, prioritizing clickable elements.
@@ -543,16 +490,6 @@ func (d *Driver) findElementForTap(sel flow.Selector, timeout time.Duration) (*c
 		timeout = d.getFindTimeout()
 	}
 
-	// For relative selectors, use page source (position calculation required)
-	if sel.HasRelativeSelector() {
-		return d.findElementRelative(sel, timeout)
-	}
-
-	// Index selectors need page source (native APIs return single match)
-	if sel.HasNonZeroIndex() {
-		return d.findElementByPageSourceWithPolling(sel, timeout)
-	}
-
 	deadline := time.Now().Add(timeout)
 
 	for {
@@ -563,10 +500,11 @@ func (d *Driver) findElementForTap(sel flow.Selector, timeout time.Duration) (*c
 		var info *core.ElementInfo
 		var err error
 
-		if sel.Text != "" && setsOnly(sel, "text") && d.platform == "ios" {
+		textOnly := sel.Text != "" && flow.OnlyFields(sel, "text")
+		if textOnly && d.platform == "ios" {
 			// iOS: exact match first, then page source with clickable prioritization
 			info, err = d.findElementForTapIOS(sel)
-		} else if sel.Text != "" && setsOnly(sel, "text") && d.platform != "ios" {
+		} else if textOnly {
 			// Android: clickable-first approach via UiAutomator
 			info, err = d.findElementForTapDirect(sel)
 		} else {
@@ -579,6 +517,9 @@ func (d *Driver) findElementForTap(sel flow.Selector, timeout time.Duration) (*c
 		}
 
 		if time.Now().After(deadline) {
+			if err != nil {
+				return nil, fmt.Errorf("element not found: %s: %w", sel.Describe(), err)
+			}
 			return nil, fmt.Errorf("element not found: %s", sel.Describe())
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -663,211 +604,10 @@ func (d *Driver) findElementForTapIOS(sel flow.Selector) (*core.ElementInfo, err
 	return d.findElementByPageSource(sel)
 }
 
-// findElementRelative handles relative selectors (below, above, etc.)
-// Deprecated: Use findElementRelativeWithContext for new code.
-func (d *Driver) findElementRelative(sel flow.Selector, timeout time.Duration) (*core.ElementInfo, error) {
-	ctx, cancel := context.WithTimeout(d.parentContext(), timeout)
-	defer cancel()
-	return d.findElementRelativeWithContext(ctx, sel)
-}
-
 // findElementOnce finds an element with a single attempt (no polling).
 // Used for quick checks like waitUntil where we poll externally.
 func (d *Driver) findElementOnce(sel flow.Selector) (*core.ElementInfo, error) {
-	if sel.HasRelativeSelector() {
-		return d.findElementRelativeOnce(sel)
-	}
-	if sel.HasNonZeroIndex() {
-		return d.findElementByPageSource(sel)
-	}
 	return d.findElementDirect(sel)
-}
-
-// findElementRelativeWithContext handles relative selectors with context deadline.
-func (d *Driver) findElementRelativeWithContext(ctx context.Context, sel flow.Selector) (*core.ElementInfo, error) {
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("element not found with relative selector")
-		default:
-			source, err := d.client.Source()
-			if err != nil {
-				continue // Retry on source fetch error
-			}
-
-			elements, platform, err := ParsePageSource(source)
-			if err != nil {
-				continue // Retry on parse error
-			}
-			d.platform = platform
-
-			info, err := d.findElementRelativeWithElements(sel, elements, platform)
-			if err == nil && info != nil {
-				return info, nil
-			}
-			// HTTP round-trip is natural rate limit, no sleep needed
-		}
-	}
-}
-
-// findElementRelativeOnce performs a single attempt to find element with relative selector.
-func (d *Driver) findElementRelativeOnce(sel flow.Selector) (*core.ElementInfo, error) {
-	source, err := d.client.Source()
-	if err != nil {
-		return nil, err
-	}
-
-	elements, platform, err := ParsePageSource(source)
-	if err != nil {
-		return nil, err
-	}
-	d.platform = platform
-
-	return d.findElementRelativeWithElements(sel, elements, platform)
-}
-
-func (d *Driver) findElementRelativeWithElements(sel flow.Selector, allElements []*ParsedElement, platform string) (*core.ElementInfo, error) {
-	// Build base selector (without relative parts)
-	baseSel := flow.Selector{
-		Text:      sel.Text,
-		ID:        sel.ID,
-		Width:     sel.Width,
-		Height:    sel.Height,
-		Tolerance: sel.Tolerance,
-		Enabled:   sel.Enabled,
-		Selected:  sel.Selected,
-		Focused:   sel.Focused,
-		Checked:   sel.Checked,
-	}
-
-	// Get candidates
-	var candidates []*ParsedElement
-	if baseSel.Text != "" || baseSel.ID != "" || baseSel.Width > 0 || baseSel.Height > 0 {
-		candidates = FilterBySelector(allElements, baseSel, platform)
-	} else {
-		candidates = allElements
-	}
-
-	// Get anchor and filter type
-	anchorSelector, filterType := getRelativeFilter(sel)
-
-	// Find anchors
-	var anchors []*ParsedElement
-	if anchorSelector != nil {
-		// Check if anchor itself has relative selector
-		_, anchorFilterType := getRelativeFilter(*anchorSelector)
-		if anchorFilterType != filterNone {
-			// Recursive resolution
-			anchorInfo, err := d.findElementRelativeWithElements(*anchorSelector, allElements, platform)
-			if err == nil && anchorInfo != nil {
-				anchors = []*ParsedElement{{
-					Bounds:    anchorInfo.Bounds,
-					Enabled:   anchorInfo.Enabled,
-					Displayed: anchorInfo.Visible,
-				}}
-			}
-		} else {
-			anchors = FilterBySelector(allElements, *anchorSelector, platform)
-		}
-	}
-
-	// Apply relative filter
-	if len(anchors) > 0 {
-		var matched []*ParsedElement
-		for _, anchor := range anchors {
-			filtered := applyRelativeFilter(candidates, anchor, filterType)
-			if len(filtered) > 0 {
-				matched = filtered
-				break
-			}
-		}
-		candidates = matched
-	} else if anchorSelector != nil {
-		return nil, fmt.Errorf("anchor element not found")
-	}
-
-	// Apply containsDescendants
-	if len(sel.ContainsDescendants) > 0 {
-		candidates = FilterContainsDescendants(candidates, allElements, sel.ContainsDescendants, platform)
-	}
-
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("no elements match relative criteria")
-	}
-
-	// Prioritize and select
-	candidates = SortClickableFirst(candidates)
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("no candidates after sorting")
-	}
-
-	selected := SelectByIndex(candidates, sel.Index)
-
-	// If element isn't clickable, try to find a clickable parent
-	// This handles React Native pattern where text nodes aren't clickable but containers are
-	clickableElem := GetClickableElement(selected)
-
-	return elementToInfoWithClickable(selected, clickableElem, platform), nil
-}
-
-// Filter types
-type filterType int
-
-const (
-	filterNone filterType = iota
-	filterBelow
-	filterAbove
-	filterLeftOf
-	filterRightOf
-	filterChildOf
-	filterContainsChild
-	filterInsideOf
-)
-
-func getRelativeFilter(sel flow.Selector) (*flow.Selector, filterType) {
-	if sel.Below != nil {
-		return sel.Below, filterBelow
-	}
-	if sel.Above != nil {
-		return sel.Above, filterAbove
-	}
-	if sel.LeftOf != nil {
-		return sel.LeftOf, filterLeftOf
-	}
-	if sel.RightOf != nil {
-		return sel.RightOf, filterRightOf
-	}
-	if sel.ChildOf != nil {
-		return sel.ChildOf, filterChildOf
-	}
-	if sel.ContainsChild != nil {
-		return sel.ContainsChild, filterContainsChild
-	}
-	if sel.InsideOf != nil {
-		return sel.InsideOf, filterInsideOf
-	}
-	return nil, filterNone
-}
-
-func applyRelativeFilter(candidates []*ParsedElement, anchor *ParsedElement, ft filterType) []*ParsedElement {
-	switch ft {
-	case filterBelow:
-		return FilterBelow(candidates, anchor)
-	case filterAbove:
-		return FilterAbove(candidates, anchor)
-	case filterLeftOf:
-		return FilterLeftOf(candidates, anchor)
-	case filterRightOf:
-		return FilterRightOf(candidates, anchor)
-	case filterChildOf:
-		return FilterChildOf(candidates, anchor)
-	case filterContainsChild:
-		return FilterContainsChild(candidates, anchor)
-	case filterInsideOf:
-		return FilterInsideOf(candidates, anchor)
-	default:
-		return candidates
-	}
 }
 
 func (d *Driver) getElementInfo(elementID string) (*core.ElementInfo, error) {

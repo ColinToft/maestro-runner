@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -933,25 +932,8 @@ func TestBuildStateFilterEmpty(t *testing.T) {
 	}
 }
 
-// relativeAnchors lists every relative selector a selector sets, each with its filter.
-func TestRelativeAnchors(t *testing.T) {
-	anchor := &flow.Selector{Text: "anchor"}
-	all := flow.Selector{Below: anchor, Above: anchor, LeftOf: anchor, RightOf: anchor, ChildOf: anchor, ContainsChild: anchor, InsideOf: anchor}
-	var got []relativeFilterType
-	for _, a := range relativeAnchors(all) {
-		got = append(got, a.filter)
-	}
-	want := []relativeFilterType{filterBelow, filterAbove, filterLeftOf, filterRightOf, filterChildOf, filterContainsChild, filterInsideOf}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("relativeAnchors = %v, want %v", got, want)
-	}
-	if got := relativeAnchors(flow.Selector{Text: "noRelative"}); got != nil {
-		t.Errorf("relativeAnchors without a relative selector = %v, want none", got)
-	}
-}
-
-// TestApplyRelativeFilter tests filter application
-func TestApplyRelativeFilter(t *testing.T) {
+// pageTree.Relate applies the relation it is given.
+func TestPageTreeRelateAppliesTheRelation(t *testing.T) {
 	anchor := &ParsedElement{Bounds: core.Bounds{X: 100, Y: 100, Width: 50, Height: 50}}
 	candidates := []*ParsedElement{
 		{Label: "Below", Bounds: core.Bounds{X: 100, Y: 200, Width: 50, Height: 50}},
@@ -959,13 +941,13 @@ func TestApplyRelativeFilter(t *testing.T) {
 	}
 
 	// Test filterBelow
-	result := applyRelativeFilter(candidates, anchor, filterBelow)
+	result := pageTree(candidates).Relate(candidates, anchor, flow.RelBelow)
 	if len(result) != 1 || result[0].Label != "Below" {
 		t.Error("filterBelow failed")
 	}
 
 	// Test filterAbove
-	result = applyRelativeFilter(candidates, anchor, filterAbove)
+	result = pageTree(candidates).Relate(candidates, anchor, flow.RelAbove)
 	if len(result) != 1 || result[0].Label != "Above" {
 		t.Error("filterAbove failed")
 	}
@@ -1380,7 +1362,7 @@ func TestFindElementRelativeBelow(t *testing.T) {
 	info, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2000*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
@@ -1404,7 +1386,7 @@ func TestFindElementRelativeAbove(t *testing.T) {
 	info, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2000*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
@@ -1428,7 +1410,7 @@ func TestFindElementRelativeRightOf(t *testing.T) {
 	info, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2000*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
@@ -1452,7 +1434,7 @@ func TestFindElementRelativeLeftOf(t *testing.T) {
 	info, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2000*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
@@ -1476,7 +1458,7 @@ func TestFindElementRelativeAnchorNotFound(t *testing.T) {
 	_, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err == nil {
 		t.Error("Expected error when anchor not found")
@@ -1497,7 +1479,7 @@ func TestFindElementRelativeNoMatch(t *testing.T) {
 	_, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err == nil {
 		t.Error("Expected error when no element matches")
@@ -1518,7 +1500,7 @@ func TestResolveRelativeSelectorWithIndex(t *testing.T) {
 		Index: "0",
 	}
 
-	info, err := driver.resolveRelativeSelector(sel, elements)
+	info, err := flow.Resolve(pageTree(elements), sel)
 	if err != nil {
 		t.Fatalf("Expected success with index, got: %v", err)
 	}
@@ -1540,7 +1522,7 @@ func TestResolveRelativeSelectorNegativeIndex(t *testing.T) {
 		Index: "-1", // Last element
 	}
 
-	info, err := driver.resolveRelativeSelector(sel, elements)
+	info, err := flow.Resolve(pageTree(elements), sel)
 	if err != nil {
 		t.Fatalf("Expected success with negative index, got: %v", err)
 	}
@@ -1564,7 +1546,7 @@ func TestResolveRelativeSelectorContainsDescendants(t *testing.T) {
 		},
 	}
 
-	info, err := driver.resolveRelativeSelector(sel, elements)
+	info, err := flow.Resolve(pageTree(elements), sel)
 	if err != nil {
 		t.Fatalf("Expected success with containsDescendants, got: %v", err)
 	}
@@ -1863,7 +1845,7 @@ func TestApplyRelativeFilterLeftOf(t *testing.T) {
 		{Label: "Right", Bounds: core.Bounds{X: 300, Y: 100, Width: 50, Height: 50}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterLeftOf)
+	result := pageTree(candidates).Relate(candidates, anchor, flow.RelLeftOf)
 	if len(result) != 1 || result[0].Label != "Left" {
 		t.Error("filterLeftOf failed")
 	}
@@ -1877,7 +1859,7 @@ func TestApplyRelativeFilterRightOf(t *testing.T) {
 		{Label: "Right", Bounds: core.Bounds{X: 200, Y: 100, Width: 50, Height: 50}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterRightOf)
+	result := pageTree(candidates).Relate(candidates, anchor, flow.RelRightOf)
 	if len(result) != 1 || result[0].Label != "Right" {
 		t.Error("filterRightOf failed")
 	}
@@ -1891,7 +1873,7 @@ func TestApplyRelativeFilterChildOf(t *testing.T) {
 		{Label: "Outside", Bounds: core.Bounds{X: 500, Y: 500, Width: 100, Height: 100}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterChildOf)
+	result := pageTree(candidates).Relate(candidates, anchor, flow.RelChildOf)
 	if len(result) != 1 || result[0].Label != "Inside" {
 		t.Error("filterChildOf failed")
 	}
@@ -1905,7 +1887,7 @@ func TestApplyRelativeFilterContainsChild(t *testing.T) {
 		{Label: "Other", Bounds: core.Bounds{X: 500, Y: 500, Width: 100, Height: 100}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterContainsChild)
+	result := pageTree(candidates).Relate(candidates, anchor, flow.RelContainsChild)
 	if len(result) != 1 || result[0].Label != "Container" {
 		t.Error("filterContainsChild failed")
 	}
@@ -1919,7 +1901,7 @@ func TestApplyRelativeFilterInsideOf(t *testing.T) {
 		{Label: "Outside", Bounds: core.Bounds{X: 500, Y: 500, Width: 100, Height: 100}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterInsideOf)
+	result := pageTree(candidates).Relate(candidates, anchor, flow.RelInsideOf)
 	if len(result) != 1 || result[0].Label != "Inside" {
 		t.Error("filterInsideOf failed")
 	}
@@ -3822,7 +3804,7 @@ func TestResolveRelativeSelectorAllElements(t *testing.T) {
 		Below: &flow.Selector{Text: "Header"},
 	}
 
-	info, err := driver.resolveRelativeSelector(sel, elements)
+	info, err := flow.Resolve(pageTree(elements), sel)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -3831,7 +3813,7 @@ func TestResolveRelativeSelectorAllElements(t *testing.T) {
 	}
 }
 
-// TestFindElementRelativeParseError tests findElementRelative when parse fails
+// TestFindElementRelativeParseError tests a relative find when parse fails
 func TestFindElementRelativeParseError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -3854,14 +3836,14 @@ func TestFindElementRelativeParseError(t *testing.T) {
 	_, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err == nil {
 		t.Error("Expected error when XML parse fails")
 	}
 }
 
-// TestFindElementRelativeSourceError tests findElementRelative when source fails
+// TestFindElementRelativeSourceError tests a relative find when source fails
 func TestFindElementRelativeSourceError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -3887,7 +3869,7 @@ func TestFindElementRelativeSourceError(t *testing.T) {
 	_, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err == nil {
 		t.Error("Expected error when source fails")
@@ -4011,7 +3993,7 @@ func TestContainsDescendantsFilter(t *testing.T) {
 		},
 	}
 
-	info, err := driver.resolveRelativeSelector(sel, elements)
+	info, err := flow.Resolve(pageTree(elements), sel)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -4728,26 +4710,30 @@ func TestInputTextTapError(t *testing.T) {
 	}
 }
 
-// TestAssertNotVisibleWithTimeout tests assertNotVisible with custom timeout
-func TestAssertNotVisibleWithTimeout(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		// Return error to indicate element not found
-		jsonResponse(w, map[string]interface{}{
-			"value": map[string]interface{}{"error": "not found"},
+// assertNotVisible passes when the page source lacks the element and fails,
+// at its deadline, when the page source cannot be read.
+func TestAssertNotVisiblePassesOnlyOnAReadPageSource(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		source interface{}
+		pass   bool
+	}{
+		{"element absent", `<AppiumAUT><XCUIElementTypeApplication type="XCUIElementTypeApplication" x="0" y="0" width="390" height="844"/></AppiumAUT>`, true},
+		{"source unreadable", map[string]interface{}{"error": "not found"}, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			jsonResponse(w, map[string]interface{}{"value": c.source})
+		}))
+		driver := createTestDriver(server)
+		result := driver.assertNotVisible(&flow.AssertNotVisibleStep{
+			Selector: flow.Selector{Text: "SomeText"},
+			BaseStep: flow.BaseStep{TimeoutMs: 500},
 		})
-	}))
-	defer server.Close()
-	driver := createTestDriver(server)
-
-	step := &flow.AssertNotVisibleStep{
-		Selector: flow.Selector{Text: "SomeText"},
-		BaseStep: flow.BaseStep{TimeoutMs: 500},
-	}
-	result := driver.assertNotVisible(step)
-
-	if !result.Success {
-		t.Errorf("Expected success for not visible element: %v", result.Error)
+		server.Close()
+		if result.Success != c.pass {
+			t.Errorf("%s: assertNotVisible success = %v (%v), want %v", c.name, result.Success, result.Error, c.pass)
+		}
 	}
 }
 
@@ -5365,7 +5351,7 @@ func TestTapOnWithSelectorParseError(t *testing.T) {
 	}
 }
 
-// TestFindElementRelativeWithNonExistentAnchor tests findElementRelative with anchor that doesn't match
+// TestFindElementRelativeWithNonExistentAnchor tests a relative find with anchor that doesn't match
 func TestFindElementRelativeWithNonExistentAnchor(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -5737,7 +5723,7 @@ func TestSimpleSelectorWithIndex(t *testing.T) {
 		{"index 2 returns third", "2", 400},
 		{"index -1 returns last", "-1", 400},
 		{"index -2 returns second to last", "-2", 250},
-		{"index out of range defaults to first", "99", 100},
+		{"index out of range is an error", "99", -1},
 	}
 
 	for _, tt := range tests {
@@ -5768,6 +5754,12 @@ func TestSimpleSelectorWithIndex(t *testing.T) {
 				Index: tt.index,
 			}
 			info, err := driver.findElementByPageSourceOnce(sel)
+			if tt.expectedY < 0 {
+				if err == nil {
+					t.Fatalf("expected an error for index %s, got Y=%d", tt.index, info.Bounds.Y)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("expected success, got error: %v", err)
 			}
@@ -6038,7 +6030,7 @@ func TestStabilizeFrameKeepsRelativeConstraint(t *testing.T) {
 		Below: &flow.Selector{Text: "Delete thing\\?"},
 	}
 
-	resolved, err := driver.findElementRelativeOnce(sel)
+	resolved, err := driver.findElementByPageSourceOnce(sel)
 	if err != nil {
 		t.Fatalf("relative resolution failed: %v", err)
 	}

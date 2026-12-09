@@ -830,10 +830,8 @@ const (
 // with no state filters and no regex metacharacters. Returns ok=false for
 // anything else; those callers must fall back to snapshot+filter.
 func simpleSelectorKeyValue(sel flow.Selector) (key, value string, ok bool) {
-	if sel.CSS != "" || sel.Width != 0 || sel.Height != 0 {
-		return "", "", false
-	}
-	if sel.Enabled != nil || sel.Selected != nil {
+	// The query reads one id or one text; any other field leaves it to the snapshot.
+	if !flow.OnlyFields(sel, "id", "text") {
 		return "", "", false
 	}
 	if sel.ID != "" && sel.Text == "" {
@@ -963,8 +961,13 @@ func (d *Driver) findElement(sel flow.Selector, optional bool, stepTimeoutMs int
 		if err != nil {
 			return nil, err
 		}
+		var pickErr error
 		if len(nodes) > 0 {
-			return selectByIndex(nodesToPtrs(nodes), sel.Index), nil
+			node, err := flow.SelectByIndex(nodesToPtrs(nodes), sel.Index, func(c []*SnapshotNode) *SnapshotNode { return c[0] })
+			if err == nil {
+				return node, nil
+			}
+			pickErr = err
 		}
 
 		// Strategy 2: on-device querySelector via XCUIElementQuery.
@@ -980,6 +983,9 @@ func (d *Driver) findElement(sel flow.Selector, optional bool, stepTimeoutMs int
 		if !time.Now().Before(deadline) {
 			if optional {
 				return nil, nil
+			}
+			if pickErr != nil {
+				return nil, fmt.Errorf("element not found: %s: %w", describeSelector(sel), pickErr)
 			}
 			return nil, fmt.Errorf("element not found: %s", describeSelector(sel))
 		}

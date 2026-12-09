@@ -466,12 +466,8 @@ func (d *Driver) noteWDARescue() {
 
 // findElementWithContext finds an element using context for deadline management.
 func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector) (*core.ElementInfo, error) {
-	// Handle relative selectors via page source
-	if sel.HasRelativeSelector() {
-		return d.findElementRelativeWithContext(ctx, sel)
-	}
-
-	// All other selectors - WDA strategies + page source, adaptively ordered
+	// WDA strategies + page source, adaptively ordered
+	wda := wdaReads(sel)
 	var lastErr error
 
 	for {
@@ -482,7 +478,7 @@ func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector) 
 			}
 			return nil, fmt.Errorf("element '%s' not found: %w", sel.Describe(), ctx.Err())
 		default:
-			psFirst := d.pageSourceFirst()
+			psFirst := d.pageSourceFirst() || !wda
 
 			if psFirst {
 				if info, err := d.findElementByPageSourceOnce(sel); err == nil {
@@ -492,8 +488,7 @@ func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector) 
 				}
 			}
 
-			// WDA strategies (skip for index selectors — WDA returns single match — and size, which they never read)
-			if !sel.HasNonZeroIndex() && sel.Width == 0 && sel.Height == 0 {
+			if wda {
 				if info, err := d.findElementByWDA(sel); err == nil {
 					return info, nil
 				}
@@ -512,44 +507,22 @@ func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector) 
 	}
 }
 
+// wdaReads reports whether findElementByWDA reads every field sel sets; any other selector goes to the page source.
+func wdaReads(sel flow.Selector) bool {
+	return flow.OnlyFields(sel, "id", "text", "enabled", "selected")
+}
+
 // findElementForTap finds an element using a strategy optimized for tap actions.
 // For text selectors, it tries interactive element types first (TextField, SecureTextField, Button),
 // then falls back to generic text matching with clickable parent lookup via page source.
 func (d *Driver) findElementForTap(sel flow.Selector, optional bool, stepTimeoutMs int) (*core.ElementInfo, error) {
-	// For relative selectors, use page source which handles them correctly
-	if sel.HasRelativeSelector() {
-		timeout := d.calculateTimeout(optional, stepTimeoutMs)
-		ctx, cancel := context.WithTimeout(d.parentContext(), timeout)
-		defer cancel()
-		return d.findElementRelativeWithContext(ctx, sel)
-	}
-
-	// For index selectors, use standard findElement which routes to page source
-	// (WDA native API returns single match, can't pick Nth)
-	if sel.HasNonZeroIndex() {
-		return d.findElement(sel, optional, stepTimeoutMs)
-	}
-
-	// For ID-based selectors, use standard findElement (IDs are usually unique)
-	if sel.ID != "" {
-		return d.findElement(sel, optional, stepTimeoutMs)
-	}
-
-	// For text-ONLY selectors, use smart fallback strategy. Combined
-	// id+text selectors must NOT take this path: every WDA query in it
-	// matches text alone, so the id would be silently ignored — with
-	// duplicate labels on screen (e.g. same-named rows in a list) the tap
-	// lands on whichever match WDA returns first instead of the element
-	// the id pins down. The standard path ANDs id+text (compound class
-	// chain + page-source matchesSelector).
-	if sel.Text != "" && sel.ID == "" && sel.Width == 0 && sel.Height == 0 {
+	// Text and states alone take the smart strategy, whose queries match text alone; the rest route as every find does.
+	if sel.Text != "" && flow.OnlyFields(sel, "text", "enabled", "selected") {
 		timeout := d.calculateTimeout(optional, stepTimeoutMs)
 		ctx, cancel := context.WithTimeout(d.parentContext(), timeout)
 		defer cancel()
 		return d.findElementForTapWithContext(ctx, sel)
 	}
-
-	// For other selectors, use standard approach
 	return d.findElement(sel, optional, stepTimeoutMs)
 }
 
@@ -567,24 +540,11 @@ func (d *Driver) findElementForTap(sel flow.Selector, optional bool, stepTimeout
 // Bounded and fail-open: on timeout or repeated resolution errors it returns
 // the best resolution it has rather than failing the step — the guard must
 // never make a previously-passing tap fail.
-//
-// Re-resolution must use the SAME resolver the caller used. findElementByPageSourceOnce
-// ignores relative selectors (below/above/leftOf/rightOf/childOf/…) — only
-// resolveRelativeSelector applies them — so re-resolving a relative selector
-// through it silently drops the constraint and re-picks by document order.
-// That is not a lost tap but a tap on a DIFFERENT element, reported as a
-// success with the wrong element attached (2026-08-19: `text: ^Delete$ below:
-// <alert title>` resolved correctly to an alert button, then stabilized onto a
-// list row's hidden swipe-delete label 300pt above it — the tap did nothing,
-// the modal alert stayed up, and every later flow on that device failed).
 func (d *Driver) stabilizeFrame(sel flow.Selector, info *core.ElementInfo) *core.ElementInfo {
 	if sel.IsEmpty() || info == nil || info.Bounds.Width <= 0 {
 		return info
 	}
 	resolve := d.findElementByPageSourceOnce
-	if sel.HasRelativeSelector() {
-		resolve = d.findElementRelativeOnce
-	}
 	deadline := time.Now().Add(2500 * time.Millisecond)
 	prev := info
 	errStreak := 0
@@ -779,16 +739,7 @@ func (d *Driver) calculateTimeout(optional bool, stepTimeoutMs int) time.Duratio
 // findElementOnce finds an element with a single attempt (no polling).
 // Used by waitUntil which has its own polling loop with context.
 func (d *Driver) findElementOnce(sel flow.Selector) (*core.ElementInfo, error) {
-	if sel.HasRelativeSelector() {
-		return d.findElementRelativeOnce(sel)
-	}
-
-	if sel.Width > 0 || sel.Height > 0 {
-		return d.findElementByPageSourceOnce(sel)
-	}
-
-	// Handle index selectors via page source (need all matches to pick Nth)
-	if sel.HasNonZeroIndex() {
+	if !wdaReads(sel) {
 		return d.findElementByPageSourceOnce(sel)
 	}
 
@@ -1062,117 +1013,6 @@ func (d *Driver) getElementInfo(elemID string) (*core.ElementInfo, error) {
 	return info, nil
 }
 
-// findElementRelativeWithContext handles relative selectors with context-based timeout.
-func (d *Driver) findElementRelativeWithContext(ctx context.Context, sel flow.Selector) (*core.ElementInfo, error) {
-	var lastErr error
-
-	for {
-		select {
-		case <-ctx.Done():
-			if lastErr != nil {
-				return nil, fmt.Errorf("%s: %w", ctx.Err(), lastErr)
-			}
-			return nil, fmt.Errorf("element '%s' not found: %w", sel.Describe(), ctx.Err())
-		default:
-			info, err := d.findElementRelativeOnce(sel)
-			if err == nil {
-				return info, nil
-			}
-			lastErr = err
-			// HTTP round-trip is natural rate limit, no sleep needed
-		}
-	}
-}
-
-// findElementRelativeOnce performs a single attempt to find element with relative selector.
-func (d *Driver) findElementRelativeOnce(sel flow.Selector) (*core.ElementInfo, error) {
-	pageSource, err := d.client.Source()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get page source: %w", err)
-	}
-
-	allElements, err := ParsePageSource(pageSource)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse page source: %w", err)
-	}
-
-	// Filter out off-screen elements before resolving relative selectors
-	if w, h, err := d.screenSize(); err == nil {
-		allElements = FilterOutOfBounds(allElements, w, h)
-	}
-
-	return d.resolveRelativeSelector(sel, allElements)
-}
-
-// resolveRelativeSelector resolves a relative selector against parsed elements.
-func (d *Driver) resolveRelativeSelector(sel flow.Selector, allElements []*ParsedElement) (*core.ElementInfo, error) {
-	// Every field but the relative ones picks the candidates; each anchor then narrows them.
-	candidates := FilterBySelector(allElements, flow.Selector{
-		Text:      sel.Text,
-		ID:        sel.ID,
-		Width:     sel.Width,
-		Height:    sel.Height,
-		Tolerance: sel.Tolerance,
-		Enabled:   sel.Enabled,
-		Selected:  sel.Selected,
-	})
-	for _, a := range relativeAnchors(sel) {
-		anchors := d.anchorElements(*a.sel, allElements)
-		if len(anchors) == 0 {
-			return nil, fmt.Errorf("anchor element not found")
-		}
-		var matching []*ParsedElement
-		for _, anchor := range anchors {
-			if filtered := applyRelativeFilter(candidates, anchor, a.filter); len(filtered) > 0 {
-				matching = filtered
-				break
-			}
-		}
-		candidates = matching
-	}
-
-	// Apply containsDescendants filter
-	if len(sel.ContainsDescendants) > 0 {
-		candidates = FilterContainsDescendants(candidates, allElements, sel.ContainsDescendants)
-	}
-
-	// Bounds-based visibility (FilterOutOfBounds already applied above);
-	// XCUITest's `visible="false"` is unreliable on RN testID wrappers.
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("no elements match selector")
-	}
-
-	// Prioritize clickable/interactive elements
-	candidates = SortClickableFirst(candidates)
-
-	selected := SelectByIndex(candidates, sel.Index)
-
-	info := &core.ElementInfo{
-		Text:    selected.Label,
-		Bounds:  selected.Bounds,
-		Enabled: selected.Enabled,
-		Visible: selected.Displayed,
-	}
-	if note := rescueNote(selected); note != "" {
-		info.MatchNote = note
-		logger.Info("[wda] %s: %s", selectorLog(sel), note)
-	}
-	return info, nil
-}
-
-// anchorElements returns the elements an anchor may be: the one it resolves to
-// when it is relative or indexed, else every element it matches.
-func (d *Driver) anchorElements(anchor flow.Selector, allElements []*ParsedElement) []*ParsedElement {
-	if !anchor.HasRelativeSelector() && anchor.Index == "" {
-		return FilterBySelector(allElements, anchor)
-	}
-	info, err := d.resolveRelativeSelector(anchor, allElements)
-	if err != nil {
-		return nil
-	}
-	return []*ParsedElement{{Label: info.Text, Bounds: info.Bounds, Enabled: info.Enabled, Displayed: info.Visible}}
-}
-
 // findElementByPageSourceOnce performs a single page source search.
 var findTiming = os.Getenv("MR_FIND_TIMING") == "1"
 
@@ -1193,7 +1033,8 @@ func (d *Driver) existsInFullTree(sel flow.Selector) (bool, error) {
 		return false, err
 	}
 	// NB: no FilterOutOfBounds — we want the whole tree.
-	return len(FilterBySelector(allElements, sel)) > 0, nil
+	_, err = flow.Resolve(pageTree(allElements), sel)
+	return err == nil, nil
 }
 
 func (d *Driver) findElementByPageSourceOnce(sel flow.Selector) (*core.ElementInfo, error) {
@@ -1224,21 +1065,15 @@ func (d *Driver) findElementByPageSourceOnce(sel flow.Selector) (*core.ElementIn
 		allElements = FilterOutOfBounds(allElements, w, h)
 	}
 
-	candidates := FilterBySelector(allElements, sel)
-
 	// XCUITest's `visible="false"` is unreliable on React Native testID-bearing
 	// wrappers — it can return false even when bounds host visible sibling
 	// content. We rely on bounds (already enforced by FilterOutOfBounds above)
 	// rather than XCUITest's opinion. When accepting a visible="false" element
 	// we tag a MatchNote so the report records the override (see rescueNote).
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("no elements match selector")
+	selected, err := flow.Resolve(pageTree(allElements), sel)
+	if err != nil {
+		return nil, err
 	}
-
-	// Prioritize clickable/interactive elements
-	candidates = SortClickableFirst(candidates)
-
-	selected := SelectByIndex(candidates, sel.Index)
 
 	// If the matched element has no usable bounds of its own (some RN text
 	// nodes report 0x0), walk up to a clickable parent for tap coordinates.
@@ -1263,61 +1098,6 @@ func (d *Driver) findElementByPageSourceOnce(sel flow.Selector) (*core.ElementIn
 		logger.Info("[wda] %s: %s", selectorLog(sel), note)
 	}
 	return info, nil
-}
-
-// relativeFilterType identifies which relative filter to apply
-type relativeFilterType int
-
-const (
-	filterBelow relativeFilterType = iota
-	filterAbove
-	filterLeftOf
-	filterRightOf
-	filterChildOf
-	filterContainsChild
-	filterInsideOf
-)
-
-// relativeAnchor is one relative selector and the filter it applies.
-type relativeAnchor struct {
-	sel    *flow.Selector
-	filter relativeFilterType
-}
-
-// relativeAnchors returns every relative selector sel sets; each one filters the candidates.
-func relativeAnchors(sel flow.Selector) []relativeAnchor {
-	var anchors []relativeAnchor
-	for _, a := range []relativeAnchor{
-		{sel.Below, filterBelow}, {sel.Above, filterAbove}, {sel.LeftOf, filterLeftOf}, {sel.RightOf, filterRightOf},
-		{sel.ChildOf, filterChildOf}, {sel.ContainsChild, filterContainsChild}, {sel.InsideOf, filterInsideOf},
-	} {
-		if a.sel != nil {
-			anchors = append(anchors, a)
-		}
-	}
-	return anchors
-}
-
-// applyRelativeFilter applies the appropriate position filter
-func applyRelativeFilter(candidates []*ParsedElement, anchor *ParsedElement, filterType relativeFilterType) []*ParsedElement {
-	switch filterType {
-	case filterBelow:
-		return FilterBelow(candidates, anchor)
-	case filterAbove:
-		return FilterAbove(candidates, anchor)
-	case filterLeftOf:
-		return FilterLeftOf(candidates, anchor)
-	case filterRightOf:
-		return FilterRightOf(candidates, anchor)
-	case filterChildOf:
-		return FilterChildOf(candidates, anchor)
-	case filterContainsChild:
-		return FilterContainsChild(candidates, anchor)
-	case filterInsideOf:
-		return FilterInsideOf(candidates, anchor)
-	default:
-		panic(fmt.Sprintf("wda: unknown relative filter %d", filterType))
-	}
 }
 
 // successResult creates a success result.

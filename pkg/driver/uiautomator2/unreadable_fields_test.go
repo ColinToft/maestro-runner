@@ -1,6 +1,7 @@
 package uiautomator2
 
 import (
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"strings"
@@ -114,13 +115,12 @@ func TestRelativeSelectorReadsEveryAnchorAndState(t *testing.T) {
 		{"an indexed anchor", flow.Selector{Text: "Alpha", Below: &flow.Selector{Text: "^(Header|Beta)$", Index: "1"}}, ""},
 	}
 	for _, c := range cases {
-		_, info, err := (&Driver{}).findElementRelativeWithElements(c.sel, all)
 		got := ""
-		if err == nil {
-			got = info.Text
+		if el, err := flow.Resolve(pageTree(all), c.sel); err == nil {
+			got = el.Text
 		}
 		if got != c.want {
-			t.Errorf("%s: found %q (%v), want %q", c.name, got, err, c.want)
+			t.Errorf("%s: found %q, want %q", c.name, got, c.want)
 		}
 	}
 }
@@ -156,5 +156,84 @@ func TestInputTextIntoAPageSourceElementTapsThenTypes(t *testing.T) {
 	}
 	if strings.Join(calls, ",") != "click,type" {
 		t.Errorf("calls = %v, want a tap then typing", calls)
+	}
+}
+
+// A tap routes as every find does: text with css sends only UiSelectors that
+// carry the class, and text with a size goes to the page source, which picks
+// the sized element; neither falls to a text-only clickable query.
+func TestTapFinderRoutesLikeEveryFind(t *testing.T) {
+	cases := []struct {
+		name  string
+		sel   flow.Selector
+		wantY int // the element the tap finds
+	}{
+		{"text and css", flow.Selector{Text: "Save", CSS: "android.widget.Button"}, 100},
+		{"text and a size", flow.Selector{Text: "Save", Width: 300, Height: 50}, 100},
+	}
+	for _, c := range cases {
+		var queries []string
+		server := setupMockServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
+			"GET /appium/device/info": func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, map[string]interface{}{"value": map[string]interface{}{"realDisplaySize": "1080x2400"}})
+			},
+			"GET /source": func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, map[string]interface{}{"value": `<hierarchy>` +
+					`<node text="Save" class="android.widget.TextView" clickable="true" bounds="[0,0][100,50]" enabled="true" displayed="true"/>` +
+					`<node text="Save" class="android.widget.Button" clickable="true" bounds="[0,100][300,150]" enabled="true" displayed="true"/>` +
+					`</hierarchy>`})
+			},
+			"POST /element": func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Selector string `json:"selector"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				queries = append(queries, req.Selector)
+				if !strings.Contains(req.Selector, `className("android.widget.Button")`) {
+					// A text-only query would answer the TextView.
+					writeJSON(w, map[string]interface{}{"value": map[string]interface{}{"ELEMENT": "textview"}})
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+				writeJSON(w, map[string]interface{}{"value": map[string]interface{}{"error": "no such element"}})
+			},
+		})
+		driver := New(newMockHTTPClient(server.URL).Client, nil, nil)
+		_, info, err := driver.findElementForTap(c.sel, false, 300)
+		server.Close()
+		if c.sel.CSS != "" {
+			if len(queries) == 0 {
+				t.Errorf("%s: sent no UiSelector", c.name)
+			}
+			for _, q := range queries {
+				if !strings.Contains(q, `className("android.widget.Button")`) {
+					t.Errorf("%s: sent %q, which drops the css", c.name, q)
+				}
+			}
+		} else if len(queries) != 0 {
+			t.Errorf("%s: sent UiSelectors %v, which read no size", c.name, queries)
+		}
+		if err != nil || info.Bounds.Y != c.wantY {
+			t.Errorf("%s: found %+v (%v), want the element at y=%d", c.name, info, err, c.wantY)
+		}
+	}
+}
+
+// An anchor is read by its own bounds, indexed or not; only the element a tap
+// lands on is its clickable parent.
+func TestAnchorIsReadByItsOwnBounds(t *testing.T) {
+	row := &ParsedElement{Clickable: true, Bounds: core.Bounds{X: 0, Y: 0, Width: 100, Height: 200}}
+	title := &ParsedElement{Text: "Title", Bounds: core.Bounds{X: 0, Y: 0, Width: 100, Height: 20}, Parent: row}
+	item := &ParsedElement{Text: "Item", Bounds: core.Bounds{X: 0, Y: 50, Width: 100, Height: 20}, Parent: row}
+	all := []*ParsedElement{row, title, item}
+	for _, index := range []string{"", "0", "-1"} {
+		sel := flow.Selector{Text: "Item", Below: &flow.Selector{Text: "Title", Index: index}}
+		got, err := flow.Resolve(pageTree(all), sel)
+		if err != nil || got != item {
+			t.Errorf("anchor index %q: Resolve = %+v (%v), want Item", index, got, err)
+		}
+	}
+	if got := GetClickableElement(item); got != row {
+		t.Errorf("GetClickableElement(Item) = %+v, want its clickable row", got)
 	}
 }

@@ -493,30 +493,6 @@ func DeepestMatchingElement(elements []*ParsedElement) *ParsedElement {
 	return deepest
 }
 
-// SelectByIndex picks an element from candidates using the selector's index.
-// If index is specified, picks the Nth candidate (supports negative indexing from end).
-// If index is out of range, defaults to first element.
-// If no index, returns DeepestMatchingElement (or first if nil).
-func SelectByIndex(candidates []*ParsedElement, index string) *ParsedElement {
-	if index != "" {
-		idx := 0
-		if i, err := strconv.Atoi(index); err == nil {
-			if i < 0 {
-				i = len(candidates) + i
-			}
-			if i >= 0 && i < len(candidates) {
-				idx = i
-			}
-		}
-		return candidates[idx]
-	}
-	selected := DeepestMatchingElement(candidates)
-	if selected == nil {
-		return candidates[0]
-	}
-	return selected
-}
-
 // isClickableType checks if an iOS element type is typically clickable/interactive.
 // This mimics Maestro's smart element selection for iOS.
 func isClickableType(elemType string) bool {
@@ -638,5 +614,40 @@ func sortByDistanceXReverse(elements []*ParsedElement, refX int) {
 				elements[i], elements[j] = elements[j], elements[i]
 			}
 		}
+	}
+}
+
+// pageTree is a parsed page source as flow.Resolve reads it.
+type pageTree []*ParsedElement
+
+func (t pageTree) Match(sel flow.Selector) []*ParsedElement { return FilterBySelector(t, sel) }
+
+func (t pageTree) ContainsDescendants(candidates []*ParsedElement, descendants []*flow.Selector) []*ParsedElement {
+	return FilterContainsDescendants(candidates, t, descendants)
+}
+
+// Pick prefers clickable candidates, then the deepest one when no index is set.
+func (t pageTree) Pick(candidates []*ParsedElement, index string) (*ParsedElement, error) {
+	return flow.SelectByIndex(SortClickableFirst(candidates), index, DeepestMatchingElement)
+}
+
+func (t pageTree) Relate(candidates []*ParsedElement, anchor *ParsedElement, r flow.Relation) []*ParsedElement {
+	switch r {
+	case flow.RelBelow:
+		return FilterBelow(candidates, anchor)
+	case flow.RelAbove:
+		return FilterAbove(candidates, anchor)
+	case flow.RelLeftOf:
+		return FilterLeftOf(candidates, anchor)
+	case flow.RelRightOf:
+		return FilterRightOf(candidates, anchor)
+	case flow.RelChildOf:
+		return FilterChildOf(candidates, anchor)
+	case flow.RelContainsChild:
+		return FilterContainsChild(candidates, anchor)
+	case flow.RelInsideOf:
+		return FilterInsideOf(candidates, anchor)
+	default:
+		panic(fmt.Sprintf("wda: unknown relation %d", r))
 	}
 }
