@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -257,38 +258,48 @@ func TestRefusalFailsTheRefusedCommandAndSkipsTheRest(t *testing.T) {
 	}
 }
 
-// A platform: written as a variable is expanded before the pre-flight decides:
-// resolved to another platform it rules its branch out, while one resolved to
-// the device's platform, or left unresolved, may match and is checked.
-func TestPlatformVariableRulesOutOnlyOnceResolved(t *testing.T) {
+// A platform: written as a variable rules nothing out before any step runs,
+// whatever it holds then: steps can reassign it before the branch is reached.
+func TestPlatformWrittenAsAVariableRulesNothingOut(t *testing.T) {
 	yes := true
 	back := func() flow.Step { return &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}} }
+	redefine := &flow.DefineVariablesStep{BaseStep: flow.BaseStep{StepType: flow.StepDefineVariables}, Env: map[string]string{"OTHER": "iOS"}}
 	env := map[string]string{"OTHER": "Android", "SAME": "iOS"}
-	cases := []struct {
-		platform string
-		refused  bool
-	}{
-		{"${OTHER}", false},
-		{"$OTHER", false},
-		{"${MISSING || 'Android'}", false},
-		{"${SAME}", true},
-		{"${MISSING}", true},
-		{"$MISSING", true},
-	}
-	for _, c := range cases {
-		t.Run(c.platform, func(t *testing.T) {
+	for _, platform := range []string{"${OTHER}", "$OTHER", "${MISSING || 'Android'}", "${SAME}", "${MISSING}", "$MISSING"} {
+		t.Run(platform, func(t *testing.T) {
 			var ran []string
-			when := &flow.Condition{Platform: c.platform, Visible: &flow.Selector{ID: "a", Checked: &yes}}
+			when := &flow.Condition{Platform: platform, Visible: &flow.Selector{ID: "a", Checked: &yes}}
 			r := runRefusalFlow(t, refusalDriver(&ran), flow.Flow{
 				SourcePath: "f.yaml",
-				Config:     flow.Config{Name: c.platform, Env: env},
-				Steps:      []flow.Step{back(), &flow.RunFlowStep{BaseStep: flow.BaseStep{StepType: flow.StepRunFlow}, When: when, Steps: []flow.Step{back()}}},
+				Config:     flow.Config{Name: platform, Env: env},
+				Steps:      []flow.Step{redefine, &flow.RunFlowStep{BaseStep: flow.BaseStep{StepType: flow.StepRunFlow}, When: when, Steps: []flow.Step{back()}}},
 			})
-			refused := r.Status == report.StatusFailed && strings.Contains(r.Error, "cannot read")
-			if refused != c.refused || (!refused && r.Status != report.StatusPassed) {
-				t.Errorf("flow = %v %q, want refused=%v", r.Status, r.Error, c.refused)
+			if r.Status != report.StatusFailed || !strings.Contains(r.Error, "cannot read") {
+				t.Errorf("flow = %v %q, want refused before any step", r.Status, r.Error)
+			}
+			if len(ran) > 0 {
+				t.Errorf("steps ran before the refusal: %v", ran)
 			}
 		})
+	}
+}
+
+// Cleanup steps neither fail the flow nor count in its step totals.
+func TestOnFlowCompleteStepsDoNotCount(t *testing.T) {
+	failing := &mockDriver{executeFunc: func(step flow.Step) *core.CommandResult {
+		if _, isBack := step.(*flow.BackStep); isBack {
+			return &core.CommandResult{Success: false, Error: errors.New("cleanup failed")}
+		}
+		return &core.CommandResult{Success: true}
+	}}
+	tap := &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: flow.Selector{ID: "a"}}
+	r := runRefusalFlow(t, failing, flow.Flow{
+		SourcePath: "f.yaml",
+		Config:     flow.Config{Name: "cleanup", OnFlowComplete: []flow.Step{&flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}}}},
+		Steps:      []flow.Step{tap},
+	})
+	if r.Status != report.StatusPassed || r.StepsTotal != 1 || r.StepsPassed != 1 || r.StepsFailed != 0 {
+		t.Errorf("result = %v total=%d passed=%d failed=%d, want passed 1/1/0", r.Status, r.StepsTotal, r.StepsPassed, r.StepsFailed)
 	}
 }
 

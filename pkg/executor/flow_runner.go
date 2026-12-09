@@ -184,9 +184,12 @@ func (fr *FlowRunner) Run() FlowResult {
 			return
 		}
 		completed = true
+		// Cleanup steps neither fail the flow nor count in its step totals.
+		passed, failed, skipped := fr.stepsPassed, fr.stepsFailed, fr.stepsSkipped
 		for _, step := range fr.flow.Config.OnFlowComplete {
-			fr.executeNestedStep(step) // Ignore failures in cleanup
+			fr.executeNestedStep(step)
 		}
+		fr.stepsPassed, fr.stepsFailed, fr.stepsSkipped = passed, failed, skipped
 	}
 	defer onFlowComplete()
 
@@ -640,9 +643,8 @@ func (fr *FlowRunner) checkIndexes(step flow.Step) error {
 // judged as written: a ${VAR} field counts as set.
 func (fr *FlowRunner) checkReadable(steps []flow.Step, file string) error {
 	dir := filepath.Dir(file)
-	// A platform: is expanded first; one still a variable after that may match, so it rules nothing out.
+	// A platform: written with a variable may match once steps run, so it rules nothing out.
 	ruledOut := func(c flow.Condition) bool {
-		c.Platform = fr.script.ExpandVariables(c.Platform)
 		return !hasVariable(c.Platform) && conditionRuledOut(c, fr.driver)
 	}
 	load := func(path string) error {
