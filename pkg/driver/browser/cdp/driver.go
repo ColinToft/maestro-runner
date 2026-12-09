@@ -21,11 +21,11 @@ import (
 )
 
 const (
-	defaultFindTimeoutMs        = 17000
-	defaultActionableTimeoutMs  = 2000 // brief window to wait for the actionable gate to pass post-find
-	optionalFindTimeoutMs = 7000
-	defaultViewportW      = 1280
-	defaultViewportH      = 800
+	defaultFindTimeoutMs       = 17000
+	defaultActionableTimeoutMs = 2000 // brief window to wait for the actionable gate to pass post-find
+	optionalFindTimeoutMs      = 7000
+	defaultViewportW           = 1280
+	defaultViewportH           = 800
 )
 
 // Config holds browser driver configuration.
@@ -41,9 +41,10 @@ type Config struct {
 
 // Driver implements core.Driver for desktop browser testing using Rod + CDP.
 type Driver struct {
-	browser *rod.Browser
-	page    *rod.Page
-	config  Config
+	browser  *rod.Browser
+	launcher *launcher.Launcher
+	page     *rod.Page
+	config   Config
 
 	findTimeoutMs int
 	clipboard     string
@@ -129,6 +130,13 @@ func New(cfg Config) (*Driver, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to launch browser: %w", err)
 	}
+	started := false
+	defer func() {
+		if !started {
+			l.Kill()
+			removeEphemeralProfile(l, cfg)
+		}
+	}()
 
 	// Connect with NoDefaultDevice so we control the viewport
 	browser := rod.New().ControlURL(controlURL).NoDefaultDevice()
@@ -159,6 +167,7 @@ func New(cfg Config) (*Driver, error) {
 
 	d := &Driver{
 		browser:       browser,
+		launcher:      l,
 		page:          page,
 		config:        cfg,
 		findTimeoutMs: defaultFindTimeoutMs,
@@ -186,7 +195,16 @@ func New(cfg Config) (*Driver, error) {
 		d.network.waitForIdle(5*time.Second, 500*time.Millisecond)
 	}
 
+	started = true
 	return d, nil
+}
+
+// removeEphemeralProfile waits for the launched browser to exit, then removes
+// its profile unless the caller owns it (Config.UserDataDir).
+func removeEphemeralProfile(l *launcher.Launcher, cfg Config) {
+	if cfg.UserDataDir == "" {
+		l.Cleanup()
+	}
 }
 
 // startDialogHandler starts a background goroutine to capture and auto-dismiss dialog events.
@@ -335,6 +353,10 @@ func (d *Driver) Close() error {
 		close(d.stopCh)
 		if d.browser != nil {
 			d.closeErr = d.browser.Close()
+			if d.closeErr != nil {
+				d.launcher.Kill()
+			}
+			removeEphemeralProfile(d.launcher, d.config)
 		}
 	})
 	return d.closeErr

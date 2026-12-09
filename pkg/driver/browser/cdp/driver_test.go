@@ -15,6 +15,7 @@ import (
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 	"github.com/go-rod/rod/lib/input"
+	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
 )
 
@@ -4647,5 +4648,50 @@ func TestRunBrowserScriptMissingFile(t *testing.T) {
 	})
 	if result.Success {
 		t.Fatal("expected error for missing file")
+	}
+}
+
+// An ephemeral profile lives only as long as its browser: closing the driver,
+// or failing partway through New, leaves nothing under rod's profile dir.
+func TestEphemeralProfileIsRemovedWithItsBrowser(t *testing.T) {
+	ts := newTestServer()
+	defer ts.Close()
+
+	cases := []struct {
+		name    string
+		url     string
+		wantErr bool
+	}{
+		{"closed driver", ts.URL, false},
+		{"New failing after launch", "http://127.0.0.1:1", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			prefix, err := os.MkdirTemp("", "rod-profiles-*")
+			if err != nil {
+				t.Fatalf("mkdirtemp: %v", err)
+			}
+			defer func() { _ = os.RemoveAll(prefix) }()
+			saved := launcher.DefaultUserDataDirPrefix
+			launcher.DefaultUserDataDirPrefix = prefix
+			defer func() { launcher.DefaultUserDataDirPrefix = saved }()
+
+			d, err := New(Config{Headless: true, URL: c.url})
+			if (err != nil) != c.wantErr {
+				t.Fatalf("New error = %v, wantErr %v", err, c.wantErr)
+			}
+			if d != nil {
+				if err := d.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+			}
+			left, err := os.ReadDir(prefix)
+			if err != nil {
+				t.Fatalf("read profile dir: %v", err)
+			}
+			if len(left) != 0 {
+				t.Errorf("%d profile(s) left under %s", len(left), prefix)
+			}
+		})
 	}
 }
