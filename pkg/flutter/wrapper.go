@@ -44,10 +44,6 @@ type FlutterDriver struct {
 	ctx           context.Context // Parent context for element-finding operations (runFlow timeout)
 }
 
-// fallbackFields are the selector fields the VM Service fallback matches; a
-// selector setting any other goes to the inner driver alone.
-var fallbackFields = flow.SelectorFieldSet("text", "id")
-
 // Wrap creates a FlutterDriver that wraps the given inner driver.
 // client may be nil — connection will be established lazily on first fallback.
 // socketPath is the Unix socket used for adb forward (e.g., /tmp/<serial>-flutter.sock).
@@ -97,7 +93,7 @@ func (d *FlutterDriver) Execute(step flow.Step) *core.CommandResult {
 	}
 
 	sel := extractSelector(step)
-	if sel == nil || sel.IsEmpty() || (sel.Text == "" && sel.ID == "") || len(flow.FieldsOutside(*sel, fallbackFields)) > 0 {
+	if sel == nil || sel.IsEmpty() || (sel.Text == "" && sel.ID == "") || !flow.OnlyFields(*sel, "text", "id") {
 		return d.inner.Execute(step)
 	}
 

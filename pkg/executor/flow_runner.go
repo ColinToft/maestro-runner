@@ -164,8 +164,13 @@ func (fr *FlowRunner) Run() FlowResult {
 
 	// A step whose selector sets a field the driver would ignore fails the flow before any step runs.
 	hooks := append(append([]flow.Step{}, fr.flow.Config.OnFlowStart...), fr.flow.Config.OnFlowComplete...)
-	if err := fr.checkReadable(append(hooks, fr.flow.Steps...), fr.flow.SourcePath); err != nil {
-		return fr.failBeforeSteps(flowStart, err.Error())
+	if err := fr.checkReadable(hooks, fr.flow.SourcePath); err != nil {
+		return fr.failBeforeSteps(flowStart, -1, err.Error())
+	}
+	for i, step := range fr.flow.Steps {
+		if err := fr.checkReadable([]flow.Step{step}, fr.flow.SourcePath); err != nil {
+			return fr.failBeforeSteps(flowStart, i, err.Error())
+		}
 	}
 
 	// Execute all steps
@@ -192,7 +197,7 @@ func (fr *FlowRunner) Run() FlowResult {
 			if !result.Success && fr.stops(step) {
 				// onFlowStart failed - fail the flow; onFlowComplete runs before End.
 				onFlowComplete()
-				return fr.failBeforeSteps(flowStart, fmt.Sprintf("onFlowStart failed: %v", result.Error))
+				return fr.failBeforeSteps(flowStart, -1, fmt.Sprintf("onFlowStart failed: %v", result.Error))
 			}
 		}
 	}
@@ -215,14 +220,7 @@ func (fr *FlowRunner) Run() FlowResult {
 			fr.config.OnStepComplete(i, step.Describe(), stepStatus == report.StatusPassed, stepDuration, stepError)
 		}
 
-		// Track step counts (compound steps like runFlow/repeat/retry don't count themselves,
-		// their sub-steps are counted individually in executeNestedStep)
-		isCompoundStep := false
-		switch step.(type) {
-		case *flow.RepeatStep, *flow.RetryStep, *flow.RunFlowStep:
-			isCompoundStep = true
-		}
-		if !isCompoundStep {
+		if !isCompound(step) {
 			switch stepStatus {
 			case report.StatusPassed:
 				fr.stepsPassed++
@@ -240,12 +238,8 @@ func (fr *FlowRunner) Run() FlowResult {
 			}
 			// Required step failed - skip remaining and fail flow
 			fr.flowWriter.SkipRemainingCommands(i + 1)
-			// Count remaining non-compound steps as skipped
-			for j := i + 1; j < len(fr.flow.Steps); j++ {
-				switch fr.flow.Steps[j].(type) {
-				case *flow.RepeatStep, *flow.RetryStep, *flow.RunFlowStep:
-					// Compound steps don't count themselves
-				default:
+			for _, rest := range fr.flow.Steps[i+1:] {
+				if !isCompound(rest) {
 					fr.stepsSkipped++
 				}
 			}
@@ -392,11 +386,10 @@ func (fr *FlowRunner) executeStep(idx int, step flow.Step) (report.Status, strin
 	}
 
 	// Update report - use CommandEndWithSubs for compound steps
-	switch step.(type) {
-	case *flow.RepeatStep, *flow.RetryStep, *flow.RunFlowStep:
+	if isCompound(step) {
 		fr.flowWriter.CommandEndWithSubs(idx, status, element, errorInfo, artifacts, fr.subCommands)
 		fr.subCommands = nil // Clear after use
-	default:
+	} else {
 		fr.flowWriter.CommandEnd(idx, status, element, errorInfo, artifacts)
 	}
 
@@ -584,9 +577,32 @@ func (fr *FlowRunner) dispatch(step flow.Step, sink screenshotSink) *core.Comman
 	return result
 }
 
-// failBeforeSteps ends the flow as failed before its main steps run.
-func (fr *FlowRunner) failBeforeSteps(flowStart time.Time, errMsg string) FlowResult {
+// isCompound reports whether step runs nested steps (runFlow, repeat, retry):
+// it is reported with its nested steps and counts only them in the totals.
+func isCompound(step flow.Step) bool {
+	switch step.(type) {
+	case *flow.RepeatStep, *flow.RetryStep, *flow.RunFlowStep:
+		return true
+	}
+	return false
+}
+
+// failBeforeSteps ends the flow as failed before its main steps run: main step
+// failed, when not -1, fails with errMsg and every other one is skipped.
+func (fr *FlowRunner) failBeforeSteps(flowStart time.Time, failed int, errMsg string) FlowResult {
+	if failed >= 0 {
+		fr.flowWriter.CommandEnd(failed, report.StatusFailed, nil, &report.Error{Type: "unknown", Message: errMsg}, report.CommandArtifacts{})
+	}
 	fr.flowWriter.SkipRemainingCommands(0)
+	for i, step := range fr.flow.Steps {
+		switch {
+		case isCompound(step):
+		case i == failed:
+			fr.stepsFailed++
+		default:
+			fr.stepsSkipped++
+		}
+	}
 	fr.flowWriter.End(report.StatusFailed, errMsg)
 	if fr.config.OnFlowEnd != nil {
 		fr.config.OnFlowEnd(fr.detail.Name, false, time.Since(flowStart).Milliseconds(), errMsg)
@@ -624,8 +640,11 @@ func (fr *FlowRunner) checkIndexes(step flow.Step) error {
 // judged as written: a ${VAR} field counts as set.
 func (fr *FlowRunner) checkReadable(steps []flow.Step, file string) error {
 	dir := filepath.Dir(file)
-	// A platform: that is a variable may match, so it rules nothing out.
-	ruledOut := func(c flow.Condition) bool { return !hasVariable(c.Platform) && conditionRuledOut(c, fr.driver) }
+	// A platform: is expanded first; one still a variable after that may match, so it rules nothing out.
+	ruledOut := func(c flow.Condition) bool {
+		c.Platform = fr.script.ExpandVariables(c.Platform)
+		return !hasVariable(c.Platform) && conditionRuledOut(c, fr.driver)
+	}
 	load := func(path string) error {
 		if hasVariable(path) {
 			return nil
@@ -1057,10 +1076,8 @@ func (fr *FlowRunner) executeNestedStep(step flow.Step) *core.CommandResult {
 	// A nested compound step collects its children into a fresh slice; the
 	// parent's slice is restored before this step's own record is appended.
 	var parentSubCommands []report.Command
-	isCompoundStep := false
-	switch step.(type) {
-	case *flow.RepeatStep, *flow.RetryStep, *flow.RunFlowStep:
-		isCompoundStep = true
+	isCompoundStep := isCompound(step)
+	if isCompoundStep {
 		parentSubCommands = fr.subCommands
 		fr.subCommands = nil
 	}

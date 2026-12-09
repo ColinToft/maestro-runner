@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -48,7 +49,6 @@ type Selector struct {
 	Name         string `yaml:"name"`         // Match by form field name attribute
 	TestID       string `yaml:"testId"`       // Match by data-testid attribute
 	TextRegex    string `yaml:"textRegex"`    // Match text by regex pattern
-	Nth          int    `yaml:"nth"`          // Pick Nth match (0-based) when multiple elements match
 
 	// Relative selectors
 	ChildOf             *Selector   `yaml:"childOf"`
@@ -98,7 +98,7 @@ type selectorRaw struct {
 	Name                  string      `yaml:"name"`
 	TestID                string      `yaml:"testId"`
 	TextRegex             string      `yaml:"textRegex"`
-	Nth                   int         `yaml:"nth"`
+	Nth                   *int        `yaml:"nth"`
 	ChildOf               *Selector   `yaml:"childOf"`
 	Below                 *Selector   `yaml:"below"`
 	Above                 *Selector   `yaml:"above"`
@@ -154,7 +154,6 @@ func (s *Selector) UnmarshalYAML(node *yaml.Node) error {
 	s.Name = raw.Name
 	s.TestID = raw.TestID
 	s.TextRegex = raw.TextRegex
-	s.Nth = raw.Nth
 	s.ChildOf = raw.ChildOf
 	s.Below = raw.Below
 	s.Above = raw.Above
@@ -174,6 +173,17 @@ func (s *Selector) UnmarshalYAML(node *yaml.Node) error {
 	s.WaitToSettleTimeoutMs = raw.WaitToSettleTimeoutMs
 	s.Timeout = raw.Timeout
 	s.Label = raw.Label
+
+	// nth: is the web spelling of index:, a match position from 0.
+	if raw.Nth != nil {
+		if raw.Index != "" {
+			return fmt.Errorf("selector sets both nth: and index:; set one")
+		}
+		if *raw.Nth < 0 {
+			return fmt.Errorf("nth: %d is negative; it counts matches from 0", *raw.Nth)
+		}
+		s.Index = strconv.Itoa(*raw.Nth)
+	}
 
 	// "element" is a shorthand for "text" (used in scrollUntilVisible, etc.)
 	if raw.Element != "" && s.Text == "" {
@@ -229,19 +239,6 @@ func (s *Selector) HasNonZeroIndex() bool {
 	}
 	idx, err := ParseIndex(s.Index)
 	return err != nil || idx != 0
-}
-
-// EffectiveNth returns the index to pick among matches, unifying the
-// mobile-style `index` (string) and web-style `nth` (int); `nth` wins when both
-// are set. A negative index counts from the last match.
-func (s *Selector) EffectiveNth() (int, error) {
-	if s.Nth > 0 {
-		return s.Nth, nil
-	}
-	if s.Index == "" {
-		return 0, nil
-	}
-	return ParseIndex(s.Index)
 }
 
 // Describe returns a human-readable description.
@@ -337,7 +334,6 @@ var selectorFields = []selectorField{
 	{"name", func(s *Selector) bool { return s.Name != "" }},
 	{"testId", func(s *Selector) bool { return s.TestID != "" }},
 	{"textRegex", func(s *Selector) bool { return s.TextRegex != "" }},
-	{"nth", func(s *Selector) bool { return s.Nth != 0 }},
 	{"childOf", func(s *Selector) bool { return s.ChildOf != nil }},
 	{"below", func(s *Selector) bool { return s.Below != nil }},
 	{"above", func(s *Selector) bool { return s.Above != nil }},
@@ -377,14 +373,18 @@ func SetFields(sel Selector) []string {
 	return set
 }
 
-// FieldsOutside returns the fields sel itself sets that are not in readable.
-func FieldsOutside(sel Selector, readable map[string]bool) []string {
+// TreeFieldsOutside returns, each once, the fields outside readable that sel
+// or a relative selector nested in it sets: the rule of a driver whose finders
+// read the same fields at every depth.
+func TreeFieldsOutside(sel Selector, readable map[string]bool) []string {
 	var outside []string
-	for _, name := range SetFields(sel) {
-		if !readable[name] {
-			outside = append(outside, name)
+	walkSelectors(&sel, func(s *Selector) {
+		for _, name := range SetFields(*s) {
+			if !readable[name] && !slices.Contains(outside, name) {
+				outside = append(outside, name)
+			}
 		}
-	}
+	})
 	return outside
 }
 
@@ -398,27 +398,12 @@ func OnlyFields(sel Selector, fields ...string) bool {
 	return true
 }
 
-// CheckUnsupportedFields returns the fields that unreadable reports for sel
-// and for each relative selector nested in it, each once. Nil if none.
-func CheckUnsupportedFields(sel *Selector, unreadable func(Selector) []string) []string {
-	var unsupported []string
-	seen := map[string]bool{}
-	walkSelectors(sel, func(s *Selector) {
-		for _, name := range unreadable(*s) {
-			if !seen[name] {
-				seen[name] = true
-				unsupported = append(unsupported, name)
-			}
-		}
-	})
-	return unsupported
-}
-
 // UnsupportedFieldsError is the one refusal for a step whose selectors set a
-// field that unreadable reports: such a step would otherwise run with that field
-// ignored and check less than it states. A condition that ruledOut excludes
-// (its platform: names another platform) never reads its selectors, so they
-// are not refused. Nil when the step may run.
+// field the driver would ignore: unreadable judges each top-level selector,
+// anchors included, and a step it names any field of would otherwise run and
+// check less than it states. A condition that ruledOut excludes (its platform:
+// names another platform) never reads its selectors, so they are not refused.
+// Nil when the step may run.
 func UnsupportedFieldsError(step Step, unreadable func(Selector) []string, ruledOut func(Condition) bool) error {
 	sels := ExtractSelectors(step)
 	for _, c := range StepConditions(step) {
@@ -427,7 +412,10 @@ func UnsupportedFieldsError(step Step, unreadable func(Selector) []string, ruled
 		}
 	}
 	for _, sel := range sels {
-		if fields := CheckUnsupportedFields(sel, unreadable); len(fields) > 0 {
+		if sel == nil {
+			continue
+		}
+		if fields := unreadable(*sel); len(fields) > 0 {
 			return fmt.Errorf("selector %s uses %s, which this driver cannot read", sel.Describe(), strings.Join(fields, ", "))
 		}
 	}

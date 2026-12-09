@@ -2436,7 +2436,7 @@ func TestFinderReportsNoMatchAsErrNoMatch(t *testing.T) {
 		{TextContains: "Click Me", Enabled: &fa},
 		{TextRegex: `^XYZNONEXISTENT\d+$`},
 		{TextRegex: `Click Me`, Enabled: &fa},
-		{CSS: "#btn", Nth: 1},
+		{CSS: "#btn", Index: "1"},
 	} {
 		if _, _, err := d.findElementOnce(sel); !errors.Is(err, flow.ErrNoMatch) {
 			t.Errorf("%s: err = %v, want flow.ErrNoMatch", sel.Describe(), err)
@@ -2805,7 +2805,7 @@ func TestFindByNth(t *testing.T) {
 
 	// Find second .item (nth=1, 0-based)
 	result := d.Execute(&flow.AssertVisibleStep{
-		Selector: flow.Selector{CSS: ".item", Nth: 1},
+		Selector: flow.Selector{CSS: ".item", Index: "1"},
 	})
 	if !result.Success {
 		t.Errorf("find by CSS with nth=1 should succeed: %s", result.Message)
@@ -2814,7 +2814,7 @@ func TestFindByNth(t *testing.T) {
 	// nth out of range
 	result = d.Execute(&flow.AssertVisibleStep{
 		BaseStep: flow.BaseStep{Optional: true, TimeoutMs: 1000},
-		Selector: flow.Selector{CSS: ".item", Nth: 10},
+		Selector: flow.Selector{CSS: ".item", Index: "10"},
 	})
 	if result.Success {
 		t.Error("find by CSS with nth=10 should fail (only 3 items)")
@@ -2990,7 +2990,7 @@ func TestFindByCSSWithNthViaAttribute(t *testing.T) {
 
 	// nth=1 via attribute selector — covers findByCSSWithNth nth branch
 	result := d.Execute(&flow.AssertVisibleStep{
-		Selector: flow.Selector{Placeholder: "Enter text", Nth: 1},
+		Selector: flow.Selector{Placeholder: "Enter text", Index: "1"},
 	})
 	if !result.Success {
 		t.Errorf("placeholder with nth=1 should succeed: %s", result.Message)
@@ -2998,7 +2998,7 @@ func TestFindByCSSWithNthViaAttribute(t *testing.T) {
 
 	// nth=2 to get the third element
 	result = d.Execute(&flow.AssertVisibleStep{
-		Selector: flow.Selector{Placeholder: "Enter text", Nth: 2},
+		Selector: flow.Selector{Placeholder: "Enter text", Index: "2"},
 	})
 	if !result.Success {
 		t.Errorf("placeholder with nth=2 should succeed: %s", result.Message)
@@ -3007,7 +3007,7 @@ func TestFindByCSSWithNthViaAttribute(t *testing.T) {
 	// nth out of range — covers "nth=%d but only %d elements found"
 	result = d.Execute(&flow.AssertVisibleStep{
 		BaseStep: flow.BaseStep{Optional: true, TimeoutMs: 1000},
-		Selector: flow.Selector{Placeholder: "Enter text", Nth: 10},
+		Selector: flow.Selector{Placeholder: "Enter text", Index: "10"},
 	})
 	if result.Success {
 		t.Error("placeholder with nth=10 should fail")
@@ -3017,7 +3017,7 @@ func TestFindByCSSWithNthViaAttribute(t *testing.T) {
 	tr := true
 	result = d.Execute(&flow.AssertVisibleStep{
 		BaseStep: flow.BaseStep{Optional: true, TimeoutMs: 1000},
-		Selector: flow.Selector{Placeholder: "Enter text", Nth: 3, Enabled: &tr},
+		Selector: flow.Selector{Placeholder: "Enter text", Index: "3", Enabled: &tr},
 	})
 	if result.Success {
 		t.Error("placeholder nth=3 with enabled=true should fail (4th input is disabled)")
@@ -3042,7 +3042,7 @@ func TestFindByHrefWithNth(t *testing.T) {
 
 	// nth=1 via href exact match — covers findByCSSWithNth nth path through findByHref
 	result := d.Execute(&flow.AssertVisibleStep{
-		Selector: flow.Selector{Href: "/page", Nth: 1},
+		Selector: flow.Selector{Href: "/page", Index: "1"},
 	})
 	if !result.Success {
 		t.Errorf("href with nth=1 should succeed: %s", result.Message)
@@ -3060,7 +3060,7 @@ func TestResolveAXNodesWithNth(t *testing.T) {
 
 	// textContains "Welcome" matches two paragraphs, use nth=1 to get the second
 	result := d.Execute(&flow.AssertVisibleStep{
-		Selector: flow.Selector{TextContains: "Welcome", Nth: 1},
+		Selector: flow.Selector{TextContains: "Welcome", Index: "1"},
 	})
 	if !result.Success {
 		t.Errorf("textContains with nth=1 should succeed: %s", result.Message)
@@ -3069,7 +3069,7 @@ func TestResolveAXNodesWithNth(t *testing.T) {
 	// nth out of range via resolveAXNodes
 	result = d.Execute(&flow.AssertVisibleStep{
 		BaseStep: flow.BaseStep{Optional: true, TimeoutMs: 1000},
-		Selector: flow.Selector{TextContains: "Welcome", Nth: 10},
+		Selector: flow.Selector{TextContains: "Welcome", Index: "10"},
 	})
 	if result.Success {
 		t.Error("textContains with nth=10 should fail")
@@ -3085,7 +3085,7 @@ func TestTextRegexWithNth(t *testing.T) {
 
 	// textRegex matching "Welcome" with nth=1 — resolveAXNodes nth path for textRegex
 	result := d.Execute(&flow.AssertVisibleStep{
-		Selector: flow.Selector{TextRegex: `Welcome`, Nth: 1},
+		Selector: flow.Selector{TextRegex: `Welcome`, Index: "1"},
 	})
 	if !result.Success {
 		t.Errorf("textRegex with nth=1 should succeed: %s", result.Message)
@@ -3194,7 +3194,7 @@ func TestJsSelectorTypeValue(t *testing.T) {
 		{"empty selector", flow.Selector{}, "", ""},
 		{"two main fields", flow.Selector{CSS: "button", Text: "Save"}, "", ""},
 		{"a main field with a state", flow.Selector{Text: "Save", Enabled: &[]bool{true}[0]}, "", ""},
-		{"a main field with nth", flow.Selector{Text: "Save", Nth: 1}, "", ""},
+		{"a main field with an index", flow.Selector{Text: "Save", Index: "1"}, "", ""},
 		{"a state alone", flow.Selector{Enabled: &[]bool{true}[0]}, "", ""},
 	}
 

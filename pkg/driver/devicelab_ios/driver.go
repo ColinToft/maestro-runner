@@ -114,7 +114,7 @@ var readableFields = flow.SelectorFieldSet(
 
 // UnreadableFields implements core.Driver: any field outside readableFields, in any combination.
 func (d *Driver) UnreadableFields(sel flow.Selector) []string {
-	return flow.FieldsOutside(sel, readableFields)
+	return flow.TreeFieldsOutside(sel, readableFields)
 }
 
 // GetPlatformInfo returns the cached PlatformInfo built during setup.

@@ -429,7 +429,7 @@ var readableFields = flow.SelectorFieldSet(
 
 // UnreadableFields implements core.Driver: any field outside readableFields, in any combination.
 func (d *Driver) UnreadableFields(sel flow.Selector) []string {
-	return flow.FieldsOutside(sel, readableFields)
+	return flow.TreeFieldsOutside(sel, readableFields)
 }
 
 // GetPlatformInfo returns device/platform information.
@@ -805,28 +805,6 @@ func staleOverrideError(psErr error) error {
 	return psErr
 }
 
-// findElementQuick finds an element without polling (single attempt).
-// Deprecated: Use findElementOnce instead.
-func (d *Driver) findElementQuick(sel flow.Selector, timeoutMs int) (*core.ElementInfo, error) {
-	return d.findElementOnce(sel)
-}
-
-// filterVisibleOrHostingVisible keeps candidates WDA reports visible="true",
-// plus candidates marked visible="false" that nonetheless host at least one
-// visible descendant. The second class covers RN container testIDs and other
-// wrapper views that XCUITest can't classify as accessible but which clearly
-// contain visible content. Hidden-but-still-mounted screens (all descendants
-// invisible) are correctly excluded.
-func filterVisibleOrHostingVisible(candidates []*ParsedElement) []*ParsedElement {
-	out := candidates[:0]
-	for _, c := range candidates {
-		if c.Displayed || HasVisibleDescendant(c) {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
 // rescueNote returns a non-empty match note when elem was accepted only
 // because it hosts visible descendants (XCUITest marked the container itself
 // visible="false"). Empty for normal matches.
@@ -1009,12 +987,13 @@ func (d *Driver) getElementInfo(elemID string) (*core.ElementInfo, error) {
 		// XCUITest says off-screen. Check bounds geometrically — if they're
 		// inside the viewport, override XCUITest and accept the element with
 		// a MatchNote so the report records the override.
+		// Not displayed and no bounds to override that is absent; a failed screen-size read is a real error.
 		if rectErr != nil {
-			return nil, fmt.Errorf("element exists but is not visible on screen (no bounds)")
+			return nil, fmt.Errorf("element exists but is not visible on screen (no bounds: %v): %w", rectErr, flow.ErrNoMatch)
 		}
 		screenW, screenH, sErr := d.screenSize()
 		if sErr != nil {
-			return nil, fmt.Errorf("element exists but is not visible on screen (screen size unavailable)")
+			return nil, fmt.Errorf("element is not displayed and the screen size is unavailable: %w", sErr)
 		}
 		if info.Bounds.VisiblePercentage(screenW, screenH) < 0.1 {
 			return nil, fmt.Errorf("element exists but is not visible on screen (bounds outside viewport): %w", flow.ErrNoMatch)

@@ -105,7 +105,7 @@ func TestRefusalFailsTheFlowBeforeAnyStepRuns(t *testing.T) {
 		{"runFlow when: ruled out by platform", []flow.Step{runFlow(checkedOn("Android"), unread()), back()}, nil, nil, false},
 		{"assertCondition ruled out by platform", []flow.Step{assertCond(checkedOn("Android")), back()}, nil, nil, false},
 		{"runFlow when: on its platform", []flow.Step{back(), runFlow(checkedOn("iOS"), back())}, nil, nil, true},
-		{"runFlow when: platform is a variable", []flow.Step{back(), runFlow(checkedOn("${P}"), back())}, nil, nil, true},
+		{"runFlow when: platform an unresolved variable", []flow.Step{back(), runFlow(checkedOn("${P}"), back())}, nil, nil, true},
 		{"assertCondition on its platform", []flow.Step{back(), assertCond(checkedOn("ios"))}, nil, nil, true},
 		{"optional: true", []flow.Step{back(), optional(unread())}, nil, nil, true},
 		{"inside an optional runFlow", []flow.Step{back(), optionalRun}, nil, nil, true},
@@ -194,32 +194,101 @@ func TestPlatformOnlyWhileGatesTheBody(t *testing.T) {
 	}
 }
 
-// A refusal before any step runs marks every command of the flow skipped in the report.
-func TestRefusalReportsEveryCommandSkipped(t *testing.T) {
+// A refusal before any step runs fails the refused main command with the
+// refusal and skips every other one, in the report and in the flow's counts,
+// where a compound step counts only its nested steps; a refused hook fails no
+// main command.
+func TestRefusalFailsTheRefusedCommandAndSkipsTheRest(t *testing.T) {
 	yes := true
 	back := func() flow.Step { return &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}} }
-	unread := &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: flow.Selector{ID: "a", Checked: &yes}}
-	outDir := t.TempDir()
-	var ran []string
-	r := runRefusalFlowIn(t, outDir, refusalDriver(&ran), flow.Flow{
-		SourcePath: "f.yaml",
-		Config:     flow.Config{Name: "skipped"},
-		Steps:      []flow.Step{back(), unread, back()},
-	})
-	if r.Status != report.StatusFailed {
-		t.Fatalf("flow = %v %q, want failed", r.Status, r.Error)
+	unread := func() flow.Step {
+		return &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: flow.Selector{ID: "a", Checked: &yes}}
 	}
-	_, details, err := report.ReadReport(outDir)
-	if err != nil {
-		t.Fatalf("ReadReport() error = %v", err)
+	runFlow := func(steps ...flow.Step) flow.Step {
+		return &flow.RunFlowStep{BaseStep: flow.BaseStep{StepType: flow.StepRunFlow}, Steps: steps}
 	}
-	if len(details) != 1 || len(details[0].Commands) != 3 {
-		t.Fatalf("want 1 flow with 3 commands, got %+v", details)
+	cases := []struct {
+		name           string
+		onStart, steps []flow.Step
+		failed         int // the main command that fails; -1 for none
+		wantFailed     int
+		wantSkipped    int
+	}{
+		{"a main step", nil, []flow.Step{back(), unread(), back()}, 1, 1, 2},
+		{"the first step", nil, []flow.Step{unread(), back()}, 0, 1, 1},
+		{"inside a runFlow", nil, []flow.Step{back(), runFlow(unread()), runFlow(back()), back()}, 1, 0, 2},
+		{"an onFlowStart hook", []flow.Step{unread()}, []flow.Step{back(), runFlow(back()), back()}, -1, 0, 2},
 	}
-	for i, cmd := range details[0].Commands {
-		if cmd.Status != report.StatusSkipped {
-			t.Errorf("command %d (%s) status = %v, want skipped", i, cmd.YAML, cmd.Status)
-		}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			outDir := t.TempDir()
+			var ran []string
+			r := runRefusalFlowIn(t, outDir, refusalDriver(&ran), flow.Flow{
+				SourcePath: "f.yaml",
+				Config:     flow.Config{Name: c.name, OnFlowStart: c.onStart},
+				Steps:      c.steps,
+			})
+			if r.Status != report.StatusFailed || !strings.Contains(r.Error, "cannot read") {
+				t.Fatalf("flow = %v %q, want a refusal", r.Status, r.Error)
+			}
+			if r.StepsPassed != 0 || r.StepsFailed != c.wantFailed || r.StepsSkipped != c.wantSkipped || r.StepsTotal != c.wantFailed+c.wantSkipped {
+				t.Errorf("counts total/passed/failed/skipped = %d/%d/%d/%d, want %d/0/%d/%d",
+					r.StepsTotal, r.StepsPassed, r.StepsFailed, r.StepsSkipped, c.wantFailed+c.wantSkipped, c.wantFailed, c.wantSkipped)
+			}
+			_, details, err := report.ReadReport(outDir)
+			if err != nil {
+				t.Fatalf("ReadReport() error = %v", err)
+			}
+			if len(details) != 1 || len(details[0].Commands) != len(c.steps) {
+				t.Fatalf("want 1 flow with %d commands, got %+v", len(c.steps), details)
+			}
+			for i, cmd := range details[0].Commands {
+				if i != c.failed {
+					if cmd.Status != report.StatusSkipped {
+						t.Errorf("command %d (%s) status = %v, want skipped", i, cmd.YAML, cmd.Status)
+					}
+					continue
+				}
+				if cmd.Status != report.StatusFailed || cmd.Error == nil || cmd.Error.Message != r.Error {
+					t.Errorf("command %d (%s) = %v %+v, want failed with %q", i, cmd.YAML, cmd.Status, cmd.Error, r.Error)
+				}
+			}
+		})
+	}
+}
+
+// A platform: written as a variable is expanded before the pre-flight decides:
+// resolved to another platform it rules its branch out, while one resolved to
+// the device's platform, or left unresolved, may match and is checked.
+func TestPlatformVariableRulesOutOnlyOnceResolved(t *testing.T) {
+	yes := true
+	back := func() flow.Step { return &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}} }
+	env := map[string]string{"OTHER": "Android", "SAME": "iOS"}
+	cases := []struct {
+		platform string
+		refused  bool
+	}{
+		{"${OTHER}", false},
+		{"$OTHER", false},
+		{"${MISSING || 'Android'}", false},
+		{"${SAME}", true},
+		{"${MISSING}", true},
+		{"$MISSING", true},
+	}
+	for _, c := range cases {
+		t.Run(c.platform, func(t *testing.T) {
+			var ran []string
+			when := &flow.Condition{Platform: c.platform, Visible: &flow.Selector{ID: "a", Checked: &yes}}
+			r := runRefusalFlow(t, refusalDriver(&ran), flow.Flow{
+				SourcePath: "f.yaml",
+				Config:     flow.Config{Name: c.platform, Env: env},
+				Steps:      []flow.Step{back(), &flow.RunFlowStep{BaseStep: flow.BaseStep{StepType: flow.StepRunFlow}, When: when, Steps: []flow.Step{back()}}},
+			})
+			refused := r.Status == report.StatusFailed && strings.Contains(r.Error, "cannot read")
+			if refused != c.refused || (!refused && r.Status != report.StatusPassed) {
+				t.Errorf("flow = %v %q, want refused=%v", r.Status, r.Error, c.refused)
+			}
+		})
 	}
 }
 

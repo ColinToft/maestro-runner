@@ -573,7 +573,7 @@ func (d *Driver) UnreadableFields(sel flow.Selector) []string {
 	if webReads(sel) {
 		return nil
 	}
-	return flow.CheckUnsupportedFields(&sel, func(s flow.Selector) []string { return flow.FieldsOutside(s, nativeFieldSet) })
+	return flow.TreeFieldsOutside(sel, nativeFieldSet)
 }
 
 // GetPlatformInfo returns device/platform information.
@@ -1192,11 +1192,6 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*uiautomator2.Element, *cor
 	}
 
 	return nil, nil, err
-}
-
-// findElementQuick finds an element without polling (single attempt).
-func (d *Driver) findElementQuick(sel flow.Selector, timeoutMs int) (*uiautomator2.Element, *core.ElementInfo, error) {
-	return d.findElementOnce(sel)
 }
 
 // tryFindElementFast attempts to find element using given strategies (single attempt).

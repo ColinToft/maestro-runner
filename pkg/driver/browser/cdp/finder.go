@@ -64,39 +64,31 @@ type search func() (rod.Elements, error)
 // A selector with a DOM field searches the DOM for elements matching every DOM
 // field; one with only role and text fields searches the accessibility tree,
 // then the fallbacks. Of the first search offering any element that matches
-// every field and state, the nth match answers, exact matches before
+// every field and state, the indexed match answers, exact matches before
 // substring ones.
 func (d *Driver) findElementOnce(sel flow.Selector) (*rod.Element, *core.ElementInfo, error) {
-	want, err := sel.EffectiveNth()
-	if err != nil {
-		return nil, nil, err
-	}
 	searches, err := d.searches(sel)
 	if err != nil {
 		return nil, nil, err
 	}
+	var matches rod.Elements
 	for _, s := range searches {
 		cands, err := s()
 		if err != nil {
 			return nil, nil, err
 		}
-		matches, err := d.rank(cands, sel)
-		if err != nil {
+		if matches, err = d.rank(cands, sel); err != nil {
 			return nil, nil, err
 		}
-		if len(matches) == 0 {
-			continue
+		if len(matches) > 0 {
+			break
 		}
-		nth := want
-		if nth < 0 {
-			nth += len(matches)
-		}
-		if nth < 0 || nth >= len(matches) {
-			return nil, nil, fmt.Errorf("%w at nth=%d: only %d match", flow.ErrNoMatch, want, len(matches))
-		}
-		return matches[nth], d.elementInfo(matches[nth]), nil
 	}
-	return nil, nil, flow.ErrNoMatch
+	el, err := flow.SelectByIndex(matches, sel.Index, func(m []*rod.Element) *rod.Element { return m[0] })
+	if err != nil {
+		return nil, nil, err
+	}
+	return el, d.elementInfo(el), nil
 }
 
 // domFields are sel's fields the DOM search reads, keyed as __maestro.findByFields reads them.
@@ -129,7 +121,7 @@ func (d *Driver) searches(sel flow.Selector) ([]search, error) {
 		return []search{func() (rod.Elements, error) { return d.findByAXTree(text, sel.Role, nil) }}, nil
 	case text != "" && looksLikeRegex(text):
 		return d.regexSearches(text)
-	case text != "" && (sel.HasNonZeroIndex() || sel.Nth > 0):
+	case text != "" && sel.HasNonZeroIndex():
 		// AX queries do not reach iframes or shadow roots, which an index must count.
 		return []search{func() (rod.Elements, error) { return d.findByJS(`(t) => window.__maestro.findAllByText(t)`, text) }}, nil
 	case text != "":

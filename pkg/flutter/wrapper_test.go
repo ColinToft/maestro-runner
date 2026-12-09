@@ -33,7 +33,7 @@ func (m *mockDriver) SetFindTimeout(ms int)                  {}
 func (m *mockDriver) SetWaitForIdleTimeout(ms int) error     { return nil }
 func (m *mockDriver) SetContext(context.Context)              {}
 func (m *mockDriver) UnreadableFields(sel flow.Selector) []string {
-	return flow.FieldsOutside(sel, m.readable)
+	return flow.TreeFieldsOutside(sel, m.readable)
 }
 
 func TestFlutterDriver_PassThrough_Success(t *testing.T) {

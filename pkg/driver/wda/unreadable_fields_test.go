@@ -25,6 +25,7 @@ func TestUnreadableFieldsOmitWhatWDASourceLacks(t *testing.T) {
 		{"checked", flow.Selector{ID: "a", Checked: &yes}, []string{"checked"}},
 		{"focused", flow.Selector{ID: "a", Focused: &yes}, []string{"focused"}},
 		{"web field", flow.Selector{CSS: ".a"}, []string{"css"}},
+		{"checked in an anchor", flow.Selector{ID: "a", Below: &flow.Selector{Text: "c", Checked: &yes}}, []string{"checked"}},
 	}
 	for _, c := range cases {
 		if got := (&Driver{}).UnreadableFields(c.sel); !reflect.DeepEqual(got, c.want) {

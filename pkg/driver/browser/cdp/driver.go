@@ -646,12 +646,12 @@ func (d *Driver) GetState() *core.StateSnapshot {
 var readableFields = flow.SelectorFieldSet(
 	"text", "id", "css", "enabled", "selected", "checked", "focused",
 	"placeholder", "role", "textContains", "href", "alt", "title",
-	"name", "testId", "textRegex", "nth", "index",
+	"name", "testId", "textRegex", "index",
 )
 
 // UnreadableFields implements core.Driver: any field outside readableFields, in any combination.
 func (d *Driver) UnreadableFields(sel flow.Selector) []string {
-	return flow.FieldsOutside(sel, readableFields)
+	return flow.TreeFieldsOutside(sel, readableFields)
 }
 
 // GetPlatformInfo returns platform information.

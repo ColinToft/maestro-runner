@@ -25,6 +25,7 @@ func TestUnreadableFieldsAreTheWebOnes(t *testing.T) {
 		}, nil},
 		{"web fields", flow.Selector{Text: "a", TestID: "t", Role: "button"}, []string{"role", "testId"}},
 		{"traits", flow.Selector{Traits: "t"}, []string{"traits"}},
+		{"a web field in an anchor", flow.Selector{Text: "a", Below: &flow.Selector{TestID: "t"}}, []string{"testId"}},
 	}
 	for _, c := range cases {
 		if got := (&Driver{}).UnreadableFields(c.sel); !reflect.DeepEqual(got, c.want) {

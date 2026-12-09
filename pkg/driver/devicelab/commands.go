@@ -386,7 +386,7 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 
 	for {
 		// Only a no-match is absence; any other error keeps polling and fails at the deadline.
-		_, _, err := d.findElementQuick(step.Selector, 0)
+		_, _, err := d.findElementOnce(step.Selector)
 		if errors.Is(err, flow.ErrNoMatch) {
 			return successResult("Element is not visible", nil)
 		}

@@ -289,7 +289,7 @@ var readableFields = flow.SelectorFieldSet(
 
 // UnreadableFields implements core.Driver: any field outside readableFields, in any combination.
 func (d *Driver) UnreadableFields(sel flow.Selector) []string {
-	return flow.FieldsOutside(sel, readableFields)
+	return flow.TreeFieldsOutside(sel, readableFields)
 }
 
 // GetPlatformInfo returns device/platform information.
@@ -558,12 +558,6 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*uiautomator2.Element, *cor
 	}
 
 	return nil, nil, err
-}
-
-// findElementQuick finds an element without polling (single attempt).
-// Deprecated: Use findElementOnce instead. Kept for backward compatibility.
-func (d *Driver) findElementQuick(sel flow.Selector, timeoutMs int) (*uiautomator2.Element, *core.ElementInfo, error) {
-	return d.findElementOnce(sel)
 }
 
 // tryFindElementFast attempts to find element using given strategies (single attempt).

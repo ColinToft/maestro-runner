@@ -20,10 +20,10 @@ func TestUnreadableFieldsAreTheNativeOnes(t *testing.T) {
 		sel  flow.Selector
 		want []string
 	}{
-		{"every web field with every state, index and nth", flow.Selector{
+		{"every web field with every state and index", flow.Selector{
 			CSS: ".b", TestID: "t", Name: "n", Placeholder: "p", Href: "/h", Alt: "a", Title: "t", Role: "button",
 			ID: "i", Text: "Save", TextContains: "Sa", TextRegex: "S.*", Enabled: &yes, Checked: &yes, Focused: &yes,
-			Selected: &yes, Index: "1", Nth: 2,
+			Selected: &yes, Index: "1",
 		}, nil},
 		{"size", flow.Selector{Text: "a", Width: 10}, []string{"width"}},
 		{"relative selector", flow.Selector{Text: "a", Below: &flow.Selector{Text: "b"}}, []string{"below"}},
@@ -73,8 +73,8 @@ func TestFinderANDsEveryField(t *testing.T) {
 		{"name and a state", flow.Selector{Name: "email", Enabled: &[]bool{true}[0]}, "email-2"},
 		{"placeholder and a state none has", flow.Selector{Placeholder: "Email", CSS: "#email", Enabled: &[]bool{true}[0]}, ""},
 		{"css with index among whole matches", flow.Selector{CSS: ".primary", Text: "Save", Index: "1"}, "save-link"},
-		{"text with nth among whole matches", flow.Selector{Text: "Save", CSS: ".primary", Nth: 1}, "save-link"},
-		{"role with nth among whole matches", flow.Selector{Role: "button", Text: "Save", Nth: 1}, "save-final"},
+		{"text with nth among whole matches", flow.Selector{Text: "Save", CSS: ".primary", Index: "1"}, "save-link"},
+		{"role with nth among whole matches", flow.Selector{Role: "button", Text: "Save", Index: "1"}, "save-final"},
 		{"textContains and testId", flow.Selector{TextContains: "Sav", TestID: "final"}, "save-final"},
 		{"textRegex and css", flow.Selector{TextRegex: "^Can", CSS: ".plain"}, ""},
 		{"disabled one by name", flow.Selector{Name: "email", Enabled: &no}, "email"},
@@ -124,7 +124,7 @@ func TestExactMatchRanksBeforeEarlierSubstringMatch(t *testing.T) {
 		{"text beside css", flow.Selector{CSS: "p", Text: "Total"}, "total"},
 		{"text beside css on buttons", flow.Selector{CSS: ".k", Text: "Go"}, "go"},
 		{"textContains beside css", flow.Selector{CSS: ".k", TextContains: "Go"}, "go"},
-		{"nth past the exact match", flow.Selector{CSS: ".k", Text: "Go", Nth: 1}, "go-later"},
+		{"nth past the exact match", flow.Selector{CSS: ".k", Text: "Go", Index: "1"}, "go-later"},
 	}
 	for _, c := range cases {
 		elem, _, err := d.findElementOnce(c.sel)

@@ -672,32 +672,34 @@ func TestSelector_HasNonZeroIndex(t *testing.T) {
 	}
 }
 
-// EffectiveNth reads nth before index, counts a negative index from the end,
-// and refuses an index that is no integer rather than read it as 0.
-func TestSelector_EffectiveNth(t *testing.T) {
+// nth: is index: under its web name: parsing folds it into Index, and a
+// selector that sets both, or a negative nth:, does not parse.
+func TestNthParsesAsTheOneIndex(t *testing.T) {
 	tests := []struct {
-		name    string
-		index   string
-		nth     int
-		want    int
-		wantErr bool
+		yaml      string
+		wantIndex string
+		wantErr   bool
 	}{
-		{name: "both unset", want: 0},
-		{name: "nth set, no index", nth: 2, want: 2},
-		{name: "index set as string, no nth", index: "3", want: 3},
-		{name: "both set: nth wins", nth: 5, index: "9", want: 5},
-		{name: "index zero, nth zero", index: "0", nth: 0, want: 0},
-		{name: "negative index kept", index: "-1", want: -1},
-		{name: "index with whitespace refused", index: "  4  ", wantErr: true},
-		{name: "non-numeric index refused", index: "abc", wantErr: true},
-		{name: "variable reference refused", index: "${idx}", wantErr: true},
+		{yaml: "text: a", wantIndex: ""},
+		{yaml: "{text: a, nth: 0}", wantIndex: "0"},
+		{yaml: "{text: a, nth: 2}", wantIndex: "2"},
+		{yaml: "{text: a, index: 3}", wantIndex: "3"},
+		{yaml: "{text: a, index: -1}", wantIndex: "-1"},
+		{yaml: "{text: a, nth: -1}", wantErr: true},
+		{yaml: "{text: a, nth: 1, index: 2}", wantErr: true},
+		{yaml: "{text: a, nth: 0, index: 0}", wantErr: true},
+		{yaml: "{text: a, below: {text: b, nth: -2}}", wantErr: true},
+		{yaml: "{text: a, below: {text: b, nth: 1, index: 1}}", wantErr: true},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			s := Selector{Nth: tt.nth, Index: tt.index}
-			got, err := s.EffectiveNth()
-			if (err != nil) != tt.wantErr || (!tt.wantErr && got != tt.want) {
-				t.Errorf("EffectiveNth() = %d, %v; want %d, error %v", got, err, tt.want, tt.wantErr)
+		t.Run(tt.yaml, func(t *testing.T) {
+			var s Selector
+			err := yaml.Unmarshal([]byte(tt.yaml), &s)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Unmarshal error = %v, want error %v", err, tt.wantErr)
+			}
+			if !tt.wantErr && s.Index != tt.wantIndex {
+				t.Errorf("Index = %q, want %q", s.Index, tt.wantIndex)
 			}
 		})
 	}
@@ -811,8 +813,8 @@ css: ".item"
 nth: 2
 `,
 			validate: func(t *testing.T, s *Selector) {
-				if s.Nth != 2 {
-					t.Errorf("got Nth=%d, want 2", s.Nth)
+				if s.Index != "2" {
+					t.Errorf("got Index=%q, want 2", s.Index)
 				}
 				if s.CSS != ".item" {
 					t.Errorf("got CSS=%q, want .item", s.CSS)
@@ -930,7 +932,6 @@ func TestSelector_IsEmpty_NewFields(t *testing.T) {
 		{name: "name set", selector: Selector{Name: "email"}, expected: false},
 		{name: "testId set", selector: Selector{TestID: "btn"}, expected: false},
 		{name: "textRegex set", selector: Selector{TextRegex: ".*"}, expected: false},
-		{name: "only nth set - still empty", selector: Selector{Nth: 1}, expected: true},
 	}
 
 	for _, tt := range tests {
@@ -943,9 +944,9 @@ func TestSelector_IsEmpty_NewFields(t *testing.T) {
 	}
 }
 
-// CheckUnsupportedFields names, in field order and once each, every field the
-// driver leaves unread, in sel and in each relative selector nested in it.
-func TestCheckUnsupportedFields(t *testing.T) {
+// TreeFieldsOutside names, once each, every field outside the readable set
+// that the selector or a relative selector nested in it sets.
+func TestTreeFieldsOutsideNamesEveryUnreadFieldInTheTree(t *testing.T) {
 	readable := SelectorFieldSet("text", "id", "childOf", "below", "containsDescendants")
 	tests := []struct {
 		name        string
@@ -960,43 +961,32 @@ func TestCheckUnsupportedFields(t *testing.T) {
 		{"a relative selector the set lacks", Selector{Above: &Selector{Text: "Header"}}, readable, []string{"above"}},
 		{"inside a relative selector", Selector{ID: "row", ChildOf: &Selector{ID: "list", Checked: boolPtr(true)}}, readable, []string{"checked"}},
 		{"inside containsDescendants", Selector{ID: "row", ContainsDescendants: []*Selector{{ID: "a"}, {ID: "b", Focused: boolPtr(false)}}}, readable, []string{"focused"}},
+		{"two levels deep", Selector{ID: "a", Below: &Selector{ID: "b", ChildOf: &Selector{ID: "c", Selected: boolPtr(true)}}}, readable, []string{"selected"}},
 		{"set at two depths, named once", Selector{Checked: boolPtr(true), Below: &Selector{Checked: boolPtr(false)}}, readable, []string{"checked"}},
 		{"empty set reads nothing", Selector{Text: "Login", Index: "1"}, map[string]bool{}, []string{"text", "index"}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CheckUnsupportedFields(&tt.selector, func(s Selector) []string { return FieldsOutside(s, tt.readable) })
-			if !reflect.DeepEqual(got, tt.unsupported) {
-				t.Errorf("CheckUnsupportedFields()=%v, want %v", got, tt.unsupported)
+			if got := TreeFieldsOutside(tt.selector, tt.readable); !reflect.DeepEqual(got, tt.unsupported) {
+				t.Errorf("TreeFieldsOutside()=%v, want %v", got, tt.unsupported)
 			}
 		})
 	}
 }
 
-// Each nested selector is judged on its own fields, so a combination rule
-// applies at every depth.
-func TestCheckUnsupportedFieldsJudgesEachSelectorAlone(t *testing.T) {
-	cssBesideText := func(s Selector) []string {
-		if s.CSS != "" && s.Text != "" {
-			return []string{"text"}
-		}
-		return nil
+// The driver judges each top-level selector whole: it is asked once per
+// selector, anchors attached, and never of an anchor alone.
+func TestUnsupportedFieldsErrorAsksOncePerTopLevelSelector(t *testing.T) {
+	anchor := &Selector{Text: "b"}
+	step := &SwipeStep{Selector: &Selector{ID: "a", Below: anchor}, To: &Selector{ID: "c"}}
+	var asked []Selector
+	err := UnsupportedFieldsError(step, func(s Selector) []string { asked = append(asked, s); return nil }, func(Condition) bool { return false })
+	if err != nil {
+		t.Fatalf("UnsupportedFieldsError = %v, want nil", err)
 	}
-	cases := []struct {
-		name string
-		sel  Selector
-		want []string
-	}{
-		{"alone", Selector{CSS: ".a"}, nil},
-		{"combined", Selector{CSS: ".a", Text: "b"}, []string{"text"}},
-		{"split across depths", Selector{CSS: ".a", Below: &Selector{Text: "b"}}, nil},
-		{"combined when nested", Selector{ID: "a", Below: &Selector{CSS: ".b", Text: "c"}}, []string{"text"}},
-	}
-	for _, c := range cases {
-		if got := CheckUnsupportedFields(&c.sel, cssBesideText); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
-		}
+	if len(asked) != 2 || asked[0].ID != "a" || asked[0].Below != anchor || asked[1].ID != "c" {
+		t.Errorf("asked of %+v, want the two top-level selectors, anchors attached", asked)
 	}
 }
 
@@ -1171,7 +1161,7 @@ func TestUnsupportedFieldsError(t *testing.T) {
 		{"runFlow when on its platform", &RunFlowStep{When: &Condition{Platform: "iOS", Visible: &Selector{ID: "a", Checked: &yes}}}, true},
 	}
 	for _, c := range cases {
-		err := UnsupportedFieldsError(c.step, func(s Selector) []string { return FieldsOutside(s, readable) }, onIOS)
+		err := UnsupportedFieldsError(c.step, func(s Selector) []string { return TreeFieldsOutside(s, readable) }, onIOS)
 		if (err != nil) != c.refused {
 			t.Errorf("%s: refused = %v, want %v (%v)", c.name, err != nil, c.refused, err)
 		}

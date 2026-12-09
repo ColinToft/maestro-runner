@@ -240,7 +240,7 @@ func (d *Driver) UnreadableFields(sel flow.Selector) []string {
 	if !ok {
 		panic(fmt.Sprintf("appium: no selector fields for platform %q", d.platform))
 	}
-	return flow.FieldsOutside(sel, fields)
+	return flow.TreeFieldsOutside(sel, fields)
 }
 
 // GetPlatformInfo implements core.Driver.

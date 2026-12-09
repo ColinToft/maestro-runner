@@ -76,7 +76,7 @@ func (m *mockDriver) UnreadableFields(sel flow.Selector) []string {
 	if m.readable == nil {
 		return nil
 	}
-	return flow.FieldsOutside(sel, m.readable)
+	return flow.TreeFieldsOutside(sel, m.readable)
 }
 
 func TestRunner_Run_AllPassed(t *testing.T) {

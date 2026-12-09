@@ -1751,13 +1751,13 @@ func TestTapOnWithRelativeSelector(t *testing.T) {
 	}
 }
 
-// TestFindElementQuickSuccess tests quick element finding
-func TestFindElementQuickSuccess(t *testing.T) {
+// TestFindElementOnceSuccess tests quick element finding
+func TestFindElementOnceSuccess(t *testing.T) {
 	server := mockWDAServerForDriver()
 	defer server.Close()
 	driver := createTestDriver(server)
 
-	info, err := driver.findElementQuick(flow.Selector{Text: "Login"}, 1000)
+	info, err := driver.findElementOnce(flow.Selector{Text: "Login"})
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
 	}
@@ -1766,8 +1766,8 @@ func TestFindElementQuickSuccess(t *testing.T) {
 	}
 }
 
-// TestFindElementQuickNotFound tests quick element finding when not found
-func TestFindElementQuickNotFound(t *testing.T) {
+// TestFindElementOnceNotFound tests quick element finding when not found
+func TestFindElementOnceNotFound(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
@@ -1788,7 +1788,7 @@ func TestFindElementQuickNotFound(t *testing.T) {
 	defer server.Close()
 	driver := createTestDriver(server)
 
-	_, err := driver.findElementQuick(flow.Selector{Text: "NonExistent"}, 200)
+	_, err := driver.findElementOnce(flow.Selector{Text: "NonExistent"})
 	if err == nil {
 		t.Error("Expected error when element not found")
 	}
@@ -2578,8 +2578,8 @@ func TestLaunchAppExistingSessionFails(t *testing.T) {
 	}
 }
 
-// TestFindElementQuickWithError tests findElementQuick error handling
-func TestFindElementQuickWithError(t *testing.T) {
+// TestFindElementOnceWithError tests findElementOnce error handling
+func TestFindElementOnceWithError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
@@ -2596,7 +2596,7 @@ func TestFindElementQuickWithError(t *testing.T) {
 	defer server.Close()
 	driver := createTestDriver(server)
 
-	_, err := driver.findElementQuick(flow.Selector{Text: "Test"}, 100)
+	_, err := driver.findElementOnce(flow.Selector{Text: "Test"})
 	if err == nil {
 		t.Error("Expected error when source fails")
 	}
@@ -3723,8 +3723,8 @@ func TestMatchesTextExactPatternMatch(t *testing.T) {
 	}
 }
 
-// TestFindElementQuickWithSize tests findElementQuick with width/height selector
-func TestFindElementQuickWithSize(t *testing.T) {
+// TestFindElementOnceWithSize tests findElementOnce with width/height selector
+func TestFindElementOnceWithSize(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/source") {
@@ -3744,7 +3744,7 @@ func TestFindElementQuickWithSize(t *testing.T) {
 
 	// Find by width
 	sel := flow.Selector{Width: 100, Height: 50, Tolerance: 5}
-	info, err := driver.findElementQuick(sel, 1000)
+	info, err := driver.findElementOnce(sel)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -3753,8 +3753,8 @@ func TestFindElementQuickWithSize(t *testing.T) {
 	}
 }
 
-// TestFindElementQuickWDAFallback tests findElementQuick when WDA fails
-func TestFindElementQuickWDAFallback(t *testing.T) {
+// TestFindElementOnceWDAFallback tests findElementOnce when WDA fails
+func TestFindElementOnceWDAFallback(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		// WDA element finds fail
@@ -3781,7 +3781,7 @@ func TestFindElementQuickWDAFallback(t *testing.T) {
 	driver := createTestDriver(server)
 
 	sel := flow.Selector{ID: "testID"}
-	info, err := driver.findElementQuick(sel, 1000)
+	info, err := driver.findElementOnce(sel)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -4549,8 +4549,8 @@ func TestTapOnPointWithPercentageWindowSizeError(t *testing.T) {
 	}
 }
 
-// TestFindElementQuickWithRelative tests findElementQuick with relative selector
-func TestFindElementQuickWithRelative(t *testing.T) {
+// TestFindElementOnceWithRelative tests findElementOnce with relative selector
+func TestFindElementOnceWithRelative(t *testing.T) {
 	server := mockWDAServerForRelativeElements()
 	defer server.Close()
 	driver := createTestDriver(server)
@@ -4559,7 +4559,7 @@ func TestFindElementQuickWithRelative(t *testing.T) {
 		Text:  "BelowButton",
 		Below: &flow.Selector{Text: "Header"},
 	}
-	info, err := driver.findElementQuick(sel, 1000)
+	info, err := driver.findElementOnce(sel)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -6166,6 +6166,68 @@ func TestElementGoneWhenAnyReadSaysItLeftTheTree(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An element XCUITest reports not displayed is absent unless bounds inside the
+// screen override it: with no bounds it is absent, and an unknown screen size
+// is a real error.
+func TestUndisplayedElementIsAbsentUnlessItsBoundsAreOnScreen(t *testing.T) {
+	onScreen := map[string]interface{}{"x": 10.0, "y": 100.0, "width": 50.0, "height": 50.0}
+	offScreen := map[string]interface{}{"x": 10.0, "y": 5000.0, "width": 50.0, "height": 50.0}
+	cases := []struct {
+		name        string
+		displayed   bool
+		rect        map[string]interface{} // nil: the rect read fails
+		screenKnown bool
+		want        string // "found", "noMatch" or "error"
+	}{
+		{"displayed", true, onScreen, true, "found"},
+		{"displayed, rect read fails", true, nil, true, "found"},
+		{"not displayed, bounds on screen", false, onScreen, true, "found"},
+		{"not displayed, bounds off screen", false, offScreen, true, "noMatch"},
+		{"not displayed, rect read fails", false, nil, true, "noMatch"},
+		{"not displayed, rect read fails, screen unknown", false, nil, false, "noMatch"},
+		{"not displayed, screen size unknown", false, onScreen, false, "error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch attr := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]; attr {
+				case "displayed":
+					jsonResponse(w, map[string]interface{}{"value": tc.displayed})
+				case "rect":
+					if tc.rect == nil {
+						w.WriteHeader(http.StatusInternalServerError)
+						jsonResponse(w, map[string]interface{}{"value": map[string]interface{}{"error": "unknown error", "message": "rect"}})
+						return
+					}
+					jsonResponse(w, map[string]interface{}{"value": tc.rect})
+				default:
+					jsonResponse(w, map[string]interface{}{"value": "label"})
+				}
+			}))
+			defer server.Close()
+			driver := createTestDriver(server)
+			if !tc.screenKnown {
+				driver.info.ScreenWidth, driver.info.ScreenHeight = 0, 0
+			}
+
+			info, err := driver.getElementInfo("E1")
+			got := "found"
+			switch {
+			case errors.Is(err, flow.ErrNoMatch):
+				got = "noMatch"
+			case err != nil:
+				got = "error"
+			case info == nil:
+				t.Fatal("getElementInfo returned neither info nor error")
+			}
+			if got != tc.want {
+				t.Errorf("getElementInfo = %s (err: %v), want %s", got, err, tc.want)
+			}
+		})
 	}
 }
 

@@ -40,9 +40,9 @@ type Driver interface {
 	// external cancellation (e.g. runFlow timeout) can interrupt them.
 	SetContext(ctx context.Context)
 
-	// UnreadableFields names the fields of sel that this driver would not read;
-	// the executor asks of sel and of each selector nested in it, and refuses a
-	// step for which it names any.
+	// UnreadableFields names the fields of sel, its nested anchors included,
+	// that this driver would not read; the executor asks once per top-level
+	// selector and refuses a step for which it names any.
 	UnreadableFields(sel flow.Selector) []string
 }
 
