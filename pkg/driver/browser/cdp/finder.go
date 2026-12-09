@@ -3,7 +3,6 @@ package cdp
 import (
 	"errors"
 	"fmt"
-	"log"
 	"regexp"
 	"strings"
 	"time"
@@ -58,759 +57,366 @@ func (d *Driver) crossOriginHint() string {
 	return fmt.Sprintf(" (skipped %d cross-origin %s — full OOPIF support not implemented yet)", n, plural)
 }
 
+// errNotFound reports that no element matches the whole selector; any other
+// find error means the page could not be read.
+var errNotFound = errors.New("no element matches")
+
+// search offers candidate elements for a selector; finding none is not an error.
+type search func() (rod.Elements, error)
+
 // findElementOnce performs a single attempt to find an element (no polling).
-// Priority: CSS > attribute selectors > role > ID > text matching; the search
-// reads the field it picks, and every candidate must match the rest.
+// A selector with a DOM field searches the DOM for elements matching every DOM
+// field; one with only role and text fields searches the accessibility tree,
+// then the fallbacks. Of the first search offering any element that matches
+// every field and state, the nth match answers, exact matches before
+// substring ones.
 func (d *Driver) findElementOnce(sel flow.Selector) (*rod.Element, *core.ElementInfo, error) {
-	q := query{Selector: sel, rest: flow.Selector{
-		CSS: sel.CSS, TestID: sel.TestID, Name: sel.Name, Placeholder: sel.Placeholder, Href: sel.Href, Alt: sel.Alt,
-		Title: sel.Title, Role: sel.Role, ID: sel.ID, Text: sel.Text, TextContains: sel.TextContains, TextRegex: sel.TextRegex,
-	}}
+	searches, err := d.searches(sel)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, s := range searches {
+		cands, err := s()
+		if err != nil {
+			return nil, nil, err
+		}
+		matches, err := d.rank(cands, sel)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(matches) == 0 {
+			continue
+		}
+		nth := sel.EffectiveNth()
+		if nth >= len(matches) {
+			return nil, nil, fmt.Errorf("%w at nth=%d: only %d match", errNotFound, nth, len(matches))
+		}
+		return matches[nth], d.elementInfo(matches[nth]), nil
+	}
+	return nil, nil, errNotFound
+}
+
+// domFields are sel's fields the DOM search reads, keyed as __maestro.findByFields reads them.
+func domFields(sel flow.Selector) map[string]string {
+	fields := map[string]string{}
+	for k, v := range map[string]string{
+		"css": sel.CSS, "testId": sel.TestID, "name": sel.Name, "placeholder": sel.Placeholder,
+		"href": sel.Href, "alt": sel.Alt, "title": sel.Title, "id": sel.ID,
+	} {
+		if v != "" {
+			fields[k] = v
+		}
+	}
+	return fields
+}
+
+// searches are sel's searches in the order they answer.
+func (d *Driver) searches(sel flow.Selector) ([]search, error) {
+	if fields := domFields(sel); len(fields) > 0 {
+		return []search{func() (rod.Elements, error) {
+			return d.findByJS(`(f) => { const m = window.__maestro.findByFields(f); return m.exact.concat(m.partial); }`, fields)
+		}}, nil
+	}
+	text := sel.Text
 	switch {
-	// 1. CSS (most specific)
-	case sel.CSS != "":
-		q.rest.CSS = ""
-		return d.findByCSS(q)
-
-	// 2. Attribute selectors
-	case sel.TestID != "":
-		q.rest.TestID = ""
-		return d.findByAttribute("data-testid", sel.TestID, q)
-	case sel.Name != "":
-		q.rest.Name = ""
-		return d.findByAttribute("name", sel.Name, q)
-	case sel.Placeholder != "":
-		q.rest.Placeholder = ""
-		return d.findByAttribute("placeholder", sel.Placeholder, q)
-	case sel.Href != "":
-		q.rest.Href = ""
-		return d.findByHref(q)
-	case sel.Alt != "":
-		q.rest.Alt = ""
-		return d.findByAttribute("alt", sel.Alt, q)
-	case sel.Title != "":
-		q.rest.Title = ""
-		return d.findByAttribute("title", sel.Title, q)
-
-	// 3. Role (+ optional text combination)
 	case sel.Role != "":
-		q.rest.Role, q.rest.Text = "", ""
-		return d.findByRole(q)
-
-	// 4. ID cascade
-	case sel.ID != "":
-		q.rest.ID = ""
-		return d.findByID(q)
-
-	// 5. Text matching
-	case sel.Text != "":
-		q.rest.Text = ""
-		return d.findByText(q)
+		if looksLikeRegex(text) {
+			text = ""
+		}
+		return []search{func() (rod.Elements, error) { return d.findByAXTree(text, sel.Role, nil) }}, nil
+	case text != "" && looksLikeRegex(text):
+		return d.regexSearches(text)
+	case text != "" && sel.EffectiveNth() > 0:
+		// AX queries do not reach iframes or shadow roots, which an index must count.
+		return []search{func() (rod.Elements, error) { return d.findByJS(`(t) => window.__maestro.findAllByText(t)`, text) }}, nil
+	case text != "":
+		var searches []search
+		// Clickable roles first, then input roles, then any.
+		for _, role := range []string{"button", "link", "menuitem", "tab", "checkbox", "radio", "textbox", "combobox", "searchbox", "spinbutton", ""} {
+			searches = append(searches, func() (rod.Elements, error) { return d.findByAXTree(text, role, nil) })
+		}
+		return append(searches,
+			func() (rod.Elements, error) { return d.findBySearch(text) },
+			func() (rod.Elements, error) {
+				return d.findByJS(`(t) => { const el = window.__maestro.findByText(t); return el ? [el] : []; }`, text)
+			}), nil
 	case sel.TextContains != "":
-		q.rest.TextContains = ""
-		return d.findByTextContains(q)
+		want := sel.TextContains
+		return []search{
+			func() (rod.Elements, error) {
+				return d.findByAXTree("", "", func(name string) bool { return strings.Contains(name, want) })
+			},
+			func() (rod.Elements, error) {
+				return d.findByJS(`(t) => [...document.querySelectorAll('*')].filter(
+					(el) => el.children.length === 0 && el.textContent && el.textContent.includes(t))`, want)
+			},
+		}, nil
 	case sel.TextRegex != "":
-		q.rest.TextRegex = ""
-		return d.findByTextRegex(q)
-
+		return d.regexSearches(sel.TextRegex)
 	default:
-		return nil, nil, fmt.Errorf("no selector specified")
+		return nil, fmt.Errorf("no selector specified")
 	}
 }
 
-// query is a selector and the fields its search does not read, which every candidate must match.
-type query struct {
-	flow.Selector
-	rest flow.Selector
+// regexSearches are the searches for a text pattern: accessible names, then leaf text.
+func (d *Driver) regexSearches(pattern string) ([]search, error) {
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, fmt.Errorf("invalid text pattern %q: %w", pattern, err)
+	}
+	return []search{
+		func() (rod.Elements, error) { return d.findByAXTree("", "", re.MatchString) },
+		func() (rod.Elements, error) {
+			return d.findByJS(`(p) => { const re = new RegExp(p);
+				return [...document.querySelectorAll('*')].filter((el) => el.children.length === 0 && el.textContent && re.test(el.textContent)); }`, pattern)
+		},
+	}, nil
 }
 
-// matchesRest reports whether elem matches every field of rest: css, the
-// attribute fields and the id cascade as the finders read them; role, text,
-// textContains and textRegex on its accessible name or its text content.
-func (d *Driver) matchesRest(elem *rod.Element, rest flow.Selector) bool {
-	if rest.IsEmpty() {
-		return true
+// rank returns the candidates that match every role and text field and every
+// state of sel, exact matches before substring ones, in search order within each.
+func (d *Driver) rank(cands rod.Elements, sel flow.Selector) (rod.Elements, error) {
+	if sel.Role == "" && sel.Text == "" && sel.TextContains == "" && sel.TextRegex == "" &&
+		sel.Enabled == nil && sel.Checked == nil && sel.Focused == nil && sel.Selected == nil {
+		return cands, nil
 	}
-	res, err := elem.Eval(`(c) => {
-		const el = this.nodeType === 1 ? this : this.parentElement;
-		if (!el) return null;
-		const a = (n) => el.getAttribute(n);
-		const id = el.id || "";
-		const ok = (!c.css || el.matches(c.css)) &&
-			(!c.testId || a("data-testid") === c.testId) &&
-			(!c.name || a("name") === c.name) &&
-			(!c.placeholder || a("placeholder") === c.placeholder) &&
-			(!c.href || (a("href") || "").includes(c.href)) &&
-			(!c.alt || a("alt") === c.alt) &&
-			(!c.title || a("title") === c.title) &&
-			(!c.id || id === c.id || a("data-testid") === c.id || id.includes(c.id) || a("name") === c.id || a("aria-label") === c.id);
-		return ok ? (el.textContent || "") : null;
-	}`, map[string]string{
-		"css": rest.CSS, "testId": rest.TestID, "name": rest.Name, "placeholder": rest.Placeholder,
-		"href": rest.Href, "alt": rest.Alt, "title": rest.Title, "id": rest.ID,
-	})
-	if err != nil || res.Value.Nil() {
-		return false
+	var exact, partial rod.Elements
+	for _, elem := range cands {
+		node, content, err := d.axNode(elem)
+		if err != nil {
+			return nil, err
+		}
+		tier, err := textTier(node, content, sel)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case tier < 0 || !matchesStates(node, sel):
+		case tier == 0:
+			exact = append(exact, elem)
+		default:
+			partial = append(partial, elem)
+		}
 	}
-	if rest.Role == "" && rest.Text == "" && rest.TextContains == "" && rest.TextRegex == "" {
-		return true
+	return append(exact, partial...), nil
+}
+
+// textTier is the worst tier of node's role and name, and the text content,
+// over sel's role and text fields: 0 exact, 1 substring, -1 no match.
+func textTier(node *proto.AccessibilityAXNode, content string, sel flow.Selector) (int, error) {
+	var role, name string
+	if node.Role != nil {
+		role = node.Role.Value.Str()
 	}
-	textContent := res.Value.Str()
+	if node.Name != nil {
+		name = node.Name.Value.Str()
+	}
+	tiers := []int{}
+	if sel.Role != "" {
+		tiers = append(tiers, map[bool]int{true: 0, false: -1}[role == sel.Role])
+	}
+	for _, f := range []struct {
+		value   string
+		isRegex bool
+	}{{sel.Text, looksLikeRegex(sel.Text)}, {sel.TextContains, false}, {sel.TextRegex, true}} {
+		switch {
+		case f.value == "":
+		case f.isRegex:
+			re, err := regexp.Compile(f.value)
+			if err != nil {
+				return 0, fmt.Errorf("invalid text pattern %q: %w", f.value, err)
+			}
+			tiers = append(tiers, map[bool]int{true: 0, false: -1}[re.MatchString(name) || re.MatchString(content)])
+		default:
+			tiers = append(tiers, stringTier(f.value, name, content))
+		}
+	}
+	worst := 0
+	for _, t := range tiers {
+		if t < 0 {
+			return -1, nil
+		}
+		worst = max(worst, t)
+	}
+	return worst, nil
+}
+
+// stringTier is the one rule for a text value: 0 if the accessible name or the
+// trimmed text content equals want, 1 if either contains it, -1 otherwise.
+func stringTier(want, name, content string) int {
+	switch {
+	case name == want || strings.TrimSpace(content) == want:
+		return 0
+	case strings.Contains(name, want) || strings.Contains(content, want):
+		return 1
+	default:
+		return -1
+	}
+}
+
+// axNode returns elem's own accessibility node (empty if the tree has none) and its text content.
+func (d *Driver) axNode(elem *rod.Element) (*proto.AccessibilityAXNode, string, error) {
+	res, err := elem.Eval(`() => this.textContent || ""`)
+	if err != nil {
+		return nil, "", fmt.Errorf("read text content: %w", err)
+	}
 	described, err := elem.Describe(0, false)
 	if err != nil {
-		return false
+		return nil, "", fmt.Errorf("describe element: %w", err)
 	}
 	ax, err := proto.AccessibilityGetPartialAXTree{ObjectID: elem.Object.ObjectID}.Call(d.page)
 	if err != nil {
-		return false
+		return nil, "", fmt.Errorf("read accessibility node: %w", err)
 	}
-	var role, name string
 	for _, node := range ax.Nodes {
-		if node.BackendDOMNodeID != described.BackendNodeID {
-			continue
-		}
-		if node.Role != nil {
-			role = node.Role.Value.Str()
-		}
-		if node.Name != nil {
-			name = node.Name.Value.Str()
+		if node.BackendDOMNodeID == described.BackendNodeID {
+			return node, res.Value.Str(), nil
 		}
 	}
-	contains := func(s string) bool { return strings.Contains(name, s) || strings.Contains(textContent, s) }
-	matchesRegex := func(pattern string) bool {
-		re, err := regexp.Compile(pattern)
-		return err == nil && (re.MatchString(name) || re.MatchString(textContent))
-	}
-	text := rest.Text == "" || (looksLikeRegex(rest.Text) && matchesRegex(rest.Text)) || name == rest.Text || strings.Contains(textContent, rest.Text)
-	return (rest.Role == "" || role == rest.Role) && text &&
-		(rest.TextContains == "" || contains(rest.TextContains)) &&
-		(rest.TextRegex == "" || matchesRegex(rest.TextRegex))
+	return &proto.AccessibilityAXNode{}, res.Value.Str(), nil
 }
 
-// findByCSS finds an element by CSS selector.
-// Falls back to a same-origin-iframe walk when the top-frame query misses.
-func (d *Driver) findByCSS(sel query) (*rod.Element, *core.ElementInfo, error) {
-	return d.findByCSSWithNth(sel.CSS, sel, fmt.Sprintf("CSS selector '%s'", sel.CSS))
+// findByJS offers the elements the in-page function js returns for arg.
+func (d *Driver) findByJS(js string, arg any) (rod.Elements, error) {
+	elems, err := d.page.ElementsByJS(rod.Eval(js, arg))
+	if err != nil {
+		return nil, fmt.Errorf("in-page search failed: %w", err)
+	}
+	return elems, nil
 }
 
-// findByID finds an element by ID using a cascade of strategies.
-// Uses one-shot lookups (NotFoundSleeper) so failed strategies don't waste time retrying.
-// Falls back to a same-origin-iframe walk if every top-frame strategy misses.
-func (d *Driver) findByID(sel query) (*rod.Element, *core.ElementInfo, error) {
-	selectors := []string{
-		"#" + cssEscape(sel.ID),
-		fmt.Sprintf("[data-testid=%q]", sel.ID),
-		fmt.Sprintf("[id*=%q]", sel.ID),
-		fmt.Sprintf("[name=%q]", sel.ID),
-		fmt.Sprintf("[aria-label=%q]", sel.ID),
-	}
-
-	// The first strategy with a match answers, at the selector's nth.
-	for _, css := range selectors {
-		elem, info, err := d.nthMatch(css, sel, fmt.Sprintf("id '%s' (%s)", sel.ID, css))
-		if err == nil || !errors.Is(err, errNoMatch) {
-			return elem, info, err
-		}
-	}
-	if sel.EffectiveNth() > 0 {
-		return nil, nil, fmt.Errorf("element with id '%s' not found", sel.ID)
-	}
-
-	// Iframe fallback: try each strategy across same-origin frames.
-	for _, css := range selectors {
-		elem, info, err := d.findByCSSAcrossFrames(css, sel, fmt.Sprintf("id '%s' (%s)", sel.ID, css))
-		if err == nil {
-			return elem, info, nil
-		}
-	}
-
-	return nil, nil, fmt.Errorf("element with id '%s' not found", sel.ID)
-}
-
-// findByText finds an element by text content using a multi-stage cascade:
-// 1. AX tree query (clickable roles first, then input roles, then all roles)
-// 2. Rod page.Search() fallback (Shadow DOM support)
-// 3. JS fallback (last resort)
-//
-// When the selector specifies an `index`/`nth` slot, we bypass the AX-tree
-// cascade entirely: AX queries root at the top-frame body and don't
-// enumerate cross-frame / shadow-DOM matches, which would silently make
-// `index: N` resolve to the closest in-range top-frame match. Instead use
-// the JS helper that walks every same-origin root and indexes deterministically
-// (issue #72).
-func (d *Driver) findByText(sel query) (*rod.Element, *core.ElementInfo, error) {
-	text := sel.Text
-
-	// If text looks like a regex pattern, delegate to regex matching
-	if looksLikeRegex(text) {
-		regexSel := sel
-		regexSel.TextRegex = text
-		regexSel.Text = ""
-		return d.findByTextRegex(regexSel)
-	}
-
-	if nth := sel.EffectiveNth(); nth > 0 {
-		return d.findByTextAtAcrossRoots(text, nth, sel)
-	}
-
-	// Stage 1a: AX tree — clickable roles
-	clickableRoles := []string{"button", "link", "menuitem", "tab", "checkbox", "radio"}
-	for _, role := range clickableRoles {
-		elem, info, err := d.findByAXTree(text, role, sel)
-		if err == nil {
-			return elem, info, nil
-		}
-	}
-
-	// Stage 1b: AX tree — input roles
-	inputRoles := []string{"textbox", "combobox", "searchbox", "spinbutton"}
-	for _, role := range inputRoles {
-		elem, info, err := d.findByAXTree(text, role, sel)
-		if err == nil {
-			return elem, info, nil
-		}
-	}
-
-	// Stage 1c: AX tree — no role filter (all roles)
-	elem, info, err := d.findByAXTree(text, "", sel)
-	if err == nil {
-		return elem, info, nil
-	}
-
-	// Stage 2: Rod page.Search() — handles Shadow DOM
-	elem, info, err = d.findBySearch(text, sel)
-	if err == nil {
-		return elem, info, nil
-	}
-
-	// Stage 3: JS fallback — last resort
-	elem, info, err = d.findByJS(text, sel)
-	if err == nil {
-		return elem, info, nil
-	}
-
-	return nil, nil, fmt.Errorf("element with text '%s' not found", text)
-}
-
-// findByAttribute finds an element by a CSS attribute selector (exact match).
-func (d *Driver) findByAttribute(attr, value string, sel query) (*rod.Element, *core.ElementInfo, error) {
-	css := fmt.Sprintf("[%s=%q]", attr, value)
-	return d.findByCSSWithNth(css, sel, fmt.Sprintf("%s '%s'", attr, value))
-}
-
-// findByHref finds a link element by href attribute.
-// Tries exact match first, then partial (contains) match.
-func (d *Driver) findByHref(sel query) (*rod.Element, *core.ElementInfo, error) {
-	// Exact match
-	css := fmt.Sprintf("[href=%q]", sel.Href)
-	elem, info, err := d.findByCSSWithNth(css, sel, fmt.Sprintf("href '%s'", sel.Href))
-	if err == nil {
-		return elem, info, nil
-	}
-
-	// Partial match (contains)
-	css = fmt.Sprintf("[href*=%q]", sel.Href)
-	return d.findByCSSWithNth(css, sel, fmt.Sprintf("href contains '%s'", sel.Href))
-}
-
-// findByRole finds an element by ARIA role using the accessibility tree.
-// If sel.Text is also set, filters by accessible name + role.
-func (d *Driver) findByRole(sel query) (*rod.Element, *core.ElementInfo, error) {
-	text := sel.Text
-	return d.findByAXTree(text, sel.Role, sel)
-}
-
-// findByTextContains finds elements whose accessible name contains the given substring.
-func (d *Driver) findByTextContains(sel query) (*rod.Element, *core.ElementInfo, error) {
-	text := sel.TextContains
-
-	// Query AX tree for all nodes (no name filter), then match by contains
+// findByAXTree offers the visible, renderable elements of the AX nodes with
+// accessible name name and role role ("" for any) whose name keep accepts (nil for all).
+func (d *Driver) findByAXTree(name, role string, keep func(string) bool) (rod.Elements, error) {
 	body, err := d.page.Timeout(2 * time.Second).Element("body")
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get body: %w", err)
+		return nil, fmt.Errorf("failed to get body: %w", err)
 	}
-
-	query := &proto.AccessibilityQueryAXTree{
-		ObjectID: body.Object.ObjectID,
-	}
-	result, err := query.Call(d.page)
+	result, err := proto.AccessibilityQueryAXTree{ObjectID: body.Object.ObjectID, AccessibleName: name, Role: role}.Call(d.page)
 	if err != nil {
-		return nil, nil, fmt.Errorf("AX tree query failed: %w", err)
+		return nil, fmt.Errorf("AX tree query failed: %w", err)
 	}
-
-	var matches []*proto.AccessibilityAXNode
-	for i := range result.Nodes {
-		node := result.Nodes[i]
-		if node.Name != nil && strings.Contains(node.Name.Value.Str(), text) {
-			matches = append(matches, node)
-		}
-	}
-
-	if len(matches) == 0 {
-		// Fallback: JS textContent contains
-		return d.findByJSTextContains(text, sel)
-	}
-
-	return d.resolveAXNodes(matches, sel, fmt.Sprintf("textContains '%s'", text))
-}
-
-// findByTextRegex finds elements whose accessible name matches a regex pattern.
-func (d *Driver) findByTextRegex(sel query) (*rod.Element, *core.ElementInfo, error) {
-	re, err := regexp.Compile(sel.TextRegex)
-	if err != nil {
-		return nil, nil, fmt.Errorf("invalid textRegex pattern %q: %w", sel.TextRegex, err)
-	}
-
-	// Query AX tree for all nodes, filter by regex
-	body, err := d.page.Timeout(2 * time.Second).Element("body")
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get body: %w", err)
-	}
-
-	query := &proto.AccessibilityQueryAXTree{
-		ObjectID: body.Object.ObjectID,
-	}
-	result, err := query.Call(d.page)
-	if err != nil {
-		return nil, nil, fmt.Errorf("AX tree query failed: %w", err)
-	}
-
-	var matches []*proto.AccessibilityAXNode
-	for i := range result.Nodes {
-		node := result.Nodes[i]
-		if node.Name != nil && re.MatchString(node.Name.Value.Str()) {
-			matches = append(matches, node)
-		}
-	}
-
-	if len(matches) == 0 {
-		// Fallback: JS textContent regex match
-		return d.findByJSTextRegex(sel.TextRegex, re, sel)
-	}
-
-	return d.resolveAXNodes(matches, sel, fmt.Sprintf("textRegex '%s'", sel.TextRegex))
-}
-
-// findByCSSWithNth finds the nth element matching css and the whole selector.
-// Falls back to a same-origin-iframe walk when the top-frame query misses (nth=0 only).
-func (d *Driver) findByCSSWithNth(css string, sel query, desc string) (*rod.Element, *core.ElementInfo, error) {
-	elem, info, err := d.nthMatch(css, sel, desc)
-	if err == nil || !errors.Is(err, errNoMatch) || sel.EffectiveNth() > 0 {
-		return elem, info, err
-	}
-	return d.findByCSSAcrossFrames(css, sel, desc)
-}
-
-// errNoMatch reports that no top-frame element matched at all.
-var errNoMatch = errors.New("no element matches")
-
-// nthMatch returns the nth top-frame element matching css that matches the whole selector.
-func (d *Driver) nthMatch(css string, sel query, desc string) (*rod.Element, *core.ElementInfo, error) {
-	elems, err := d.page.Sleeper(rod.NotFoundSleeper).Elements(css)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w (%v)", desc, errNoMatch, err)
-	}
-	var matched rod.Elements
-	for _, elem := range elems {
-		if d.matchesStateFilters(elem, sel) {
-			matched = append(matched, elem)
-		}
-	}
-	if len(matched) == 0 {
-		return nil, nil, fmt.Errorf("%s: %w", desc, errNoMatch)
-	}
-	if sel.EffectiveNth() >= len(matched) {
-		return nil, nil, fmt.Errorf("%s: nth=%d but only %d elements match", desc, sel.EffectiveNth(), len(matched))
-	}
-	elem := matched[sel.EffectiveNth()]
-	return elem, d.elementInfo(elem), nil
-}
-
-// resolveAXNodes resolves a list of AX nodes to a visible element, applying nth and state filters.
-func (d *Driver) resolveAXNodes(nodes []*proto.AccessibilityAXNode, sel query, desc string) (*rod.Element, *core.ElementInfo, error) {
-	var visibleIdx int
-	for _, node := range nodes {
-		if node.BackendDOMNodeID == 0 {
-			continue
-		}
-		elem, err := d.axNodeToElement(node)
-		if err != nil {
-			continue
-		}
-		visible, err := elem.Visible()
-		if err != nil || !visible {
-			continue
-		}
-		if !d.matchesStateFiltersFromAXNode(node, sel) || !d.matchesRest(elem, sel.rest) {
-			continue
-		}
-
-		// Apply nth filter
-		if sel.EffectiveNth() > 0 && visibleIdx < sel.EffectiveNth() {
-			visibleIdx++
-			continue
-		}
-
-		info := d.elementInfo(elem)
-		return elem, info, nil
-	}
-	return nil, nil, fmt.Errorf("no visible element found for %s", desc)
-}
-
-// findByJSTextContains finds leaf elements whose textContent contains text, as a fallback.
-func (d *Driver) findByJSTextContains(text string, sel query) (*rod.Element, *core.ElementInfo, error) {
-	elems, err := d.page.ElementsByJS(rod.Eval(`(text) => [...document.querySelectorAll('*')].filter(
-		(el) => el.children.length === 0 && el.textContent && el.textContent.includes(text))`, text))
-	if err != nil {
-		return nil, nil, fmt.Errorf("JS textContains failed: %w", err)
-	}
-	return d.nthOf(elems, sel, fmt.Sprintf("JS textContains '%s'", text))
-}
-
-// findByJSTextRegex finds leaf elements whose textContent matches pattern, as a fallback.
-func (d *Driver) findByJSTextRegex(pattern string, re *regexp.Regexp, sel query) (*rod.Element, *core.ElementInfo, error) {
-	_ = re // regex already validated by caller
-	elems, err := d.page.ElementsByJS(rod.Eval(`(pattern) => { const re = new RegExp(pattern);
-		return [...document.querySelectorAll('*')].filter((el) => el.children.length === 0 && el.textContent && re.test(el.textContent)); }`, pattern))
-	if err != nil {
-		return nil, nil, fmt.Errorf("JS textRegex failed: %w", err)
-	}
-	return d.nthOf(elems, sel, fmt.Sprintf("JS textRegex '%s'", pattern))
-}
-
-// nthOf returns the nth of elems that matches the whole selector.
-func (d *Driver) nthOf(elems rod.Elements, sel query, desc string) (*rod.Element, *core.ElementInfo, error) {
-	n := 0
-	for _, elem := range elems {
-		if !d.matchesStateFilters(elem, sel) {
-			continue
-		}
-		if n == sel.EffectiveNth() {
-			return elem, d.elementInfo(elem), nil
-		}
-		n++
-	}
-	return nil, nil, fmt.Errorf("%s: %d element(s) match the whole selector, nth=%d", desc, n, sel.EffectiveNth())
-}
-
-// findByAXTree queries the accessibility tree via CDP for elements matching text and role.
-func (d *Driver) findByAXTree(text, role string, sel query) (*rod.Element, *core.ElementInfo, error) {
-	// Get the document body's remote object
-	body, err := d.page.Timeout(2 * time.Second).Element("body")
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get body: %w", err)
-	}
-	query := &proto.AccessibilityQueryAXTree{
-		ObjectID:       body.Object.ObjectID,
-		AccessibleName: text,
-	}
-	if role != "" {
-		query.Role = role
-	}
-
-	result, err := query.Call(d.page)
-	if err != nil {
-		return nil, nil, fmt.Errorf("AX tree query failed: %w", err)
-	}
-
-	if len(result.Nodes) == 0 {
-		return nil, nil, fmt.Errorf("no AX nodes found for text '%s' role '%s'", text, role)
-	}
-
-	// The nth visible AX node that matches the whole selector answers.
-	var visibleIdx int
+	var cands rod.Elements
 	for _, node := range result.Nodes {
-		if node.BackendDOMNodeID == 0 {
+		if node.BackendDOMNodeID == 0 || (keep != nil && (node.Name == nil || !keep(node.Name.Value.Str()))) {
 			continue
 		}
-
 		elem, err := d.axNodeToElement(node)
 		if err != nil {
+			return nil, err
+		}
+		// Head metadata (e.g. a <title> sharing a button's label) has a name but never renders.
+		inert, err := isNonRenderableTag(elem)
+		if err != nil {
+			return nil, err
+		}
+		if inert {
 			continue
 		}
-
-		// Skip non-renderable metadata tags. <title>, <script type="application/ld+json">,
-		// etc. expose accessible names via the AX tree (some SPAs put the route
-		// label into document.title), and Rod's Visible() check below doesn't
-		// reliably reject them. Filter at the source so the cascade falls
-		// through to a real visible element when the AX tree's first hit is
-		// off-screen metadata.
-		if isNonRenderableTag(elem) {
-			continue
-		}
-
 		visible, err := elem.Visible()
 		if err != nil {
-			log.Printf("[browser] findByAXTree: Visible() check failed: %v", err)
-			continue
+			return nil, fmt.Errorf("visibility check failed: %w", err)
 		}
-		if !visible {
-			continue
+		if visible {
+			cands = append(cands, elem)
 		}
-
-		if !d.matchesStateFiltersFromAXNode(node, sel) || !d.matchesRest(elem, sel.rest) {
-			continue
-		}
-		if visibleIdx < sel.EffectiveNth() {
-			visibleIdx++
-			continue
-		}
-
-		info := d.elementInfo(elem)
-		return elem, info, nil
 	}
-
-	return nil, nil, fmt.Errorf("no visible AX node found for text '%s' role '%s'", text, role)
+	return cands, nil
 }
 
-// isNonRenderableTag returns true for elements that never paint anything
-// visible (head metadata, inert containers). Used by finders to skip past
-// elements whose accessible name happens to match the query but which the
-// user couldn't possibly interact with.
-func isNonRenderableTag(elem *rod.Element) bool {
+// isNonRenderableTag reports whether elem is a tag that never paints (head metadata, inert containers).
+func isNonRenderableTag(elem *rod.Element) (bool, error) {
 	res, err := elem.Eval(`() => this.tagName`)
-	if err != nil || res == nil {
-		return false
+	if err != nil {
+		return false, fmt.Errorf("read tag name: %w", err)
 	}
 	switch res.Value.Str() {
 	case "TITLE", "SCRIPT", "STYLE", "META", "LINK", "BASE", "HEAD", "NOSCRIPT", "TEMPLATE":
-		return true
+		return true, nil
 	}
-	return false
+	return false, nil
 }
 
-// findBySearch uses Rod's page.Search() which handles Shadow DOM via DOMPerformSearch.
-//
-// Reject non-tappable text containers: CDP DOM.performSearch matches against
-// the serialized HTML of every node, including the source text of <script>
-// and <style> blocks and the srcdoc attribute of <iframe>. For a page whose
-// JS source happens to contain "Close" (a button label coincidentally also
-// found in the source code), the <script> element itself is returned — it's
-// never visible, never tappable, and any subsequent click translates to
-// nonsense coordinates that the hit-target verifier then reports as occluded
-// by whatever real content sits at the page origin. Same shape for <style>,
-// <template>, and other inert text containers; same shape for <iframe> when
-// its srcdoc contains the search text. Falling through here lets the cascade
-// reach the JS findByText path, which walks _collectRoots() into the iframe
-// document and shadow DOM and returns the actual visible match. (Issues
-// #71/#72 acting layer.)
-func (d *Driver) findBySearch(text string, sel query) (*rod.Element, *core.ElementInfo, error) {
-	p := d.page.Timeout(2 * time.Second)
-	res, err := p.Search(text)
+// findBySearch offers DOM.performSearch's first hit (it pierces shadow DOM),
+// unless that is an iframe (a srcdoc match) or inert source text, which the
+// JS fallback after it reads properly.
+func (d *Driver) findBySearch(text string) (rod.Elements, error) {
+	// Search results resolve to node ids only once the DOM agent holds the document.
+	if _, err := (proto.DOMGetDocument{}).Call(d.page); err != nil {
+		return nil, fmt.Errorf("get document: %w", err)
+	}
+	res, err := d.page.Sleeper(rod.NotFoundSleeper).Search(text)
+	if errors.Is(err, &rod.ElementNotFoundError{}) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("search failed: %w", err)
+		return nil, fmt.Errorf("search failed: %w", err)
 	}
 	defer res.Release()
 
-	if res.First == nil {
-		return nil, nil, fmt.Errorf("search result empty for text '%s'", text)
+	elem, err := toElement(res.First)
+	if err != nil {
+		return nil, err
 	}
-
-	elem := res.First
-	if tag, _ := elem.Eval(`() => this.tagName`); tag != nil {
-		switch tag.Value.Str() {
-		case "IFRAME", "FRAME":
-			return nil, nil, fmt.Errorf("search returned iframe element (likely srcdoc text match) — falling through to JS findByText")
-		case "SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "TITLE", "META", "LINK", "HEAD":
-			return nil, nil, fmt.Errorf("search returned non-tappable %s element (text matched in source/inert content) — falling through to JS findByText", strings.ToLower(tag.Value.Str()))
-		}
+	tag, err := elem.Eval(`() => this.tagName`)
+	if err != nil {
+		return nil, fmt.Errorf("read tag name: %w", err)
 	}
-	if !d.matchesStateFilters(elem, sel) {
-		return nil, nil, fmt.Errorf("search found element but state filters don't match")
+	switch tag.Value.Str() {
+	case "IFRAME", "FRAME", "SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "TITLE", "META", "LINK", "HEAD":
+		return nil, nil
 	}
-
-	info := d.elementInfo(elem)
-	return elem, info, nil
+	return rod.Elements{elem}, nil
 }
 
-// findByJS uses the injected JS helper as a last resort.
-func (d *Driver) findByJS(text string, sel query) (*rod.Element, *core.ElementInfo, error) {
-	obj, err := d.page.Evaluate(rod.Eval(`(text) => window.__maestro.findByText(text)`, text).ByObject())
-	if err != nil {
-		return nil, nil, fmt.Errorf("JS findByText failed: %w", err)
-	}
-
-	elem, err := d.page.ElementFromObject(obj)
-	if err != nil {
-		return nil, nil, fmt.Errorf("JS findByText: failed to get element from object: %w", err)
-	}
-
-	if !d.matchesStateFilters(elem, sel) {
-		return nil, nil, fmt.Errorf("JS found element but state filters don't match")
-	}
-
-	info := d.elementInfo(elem)
-	return elem, info, nil
-}
-
-// findByCSSAcrossFrames runs a CSS selector across the top document and every
-// reachable same-origin iframe. Used as a fallback when Rod's top-frame query
-// misses (e.g. Flutter Web rendered inside an iframe — see issue #65).
-func (d *Driver) findByCSSAcrossFrames(css string, sel query, desc string) (*rod.Element, *core.ElementInfo, error) {
-	obj, err := d.page.Evaluate(rod.Eval(`(s) => window.__maestro.findByCSSAcrossFrames(s)`, css).ByObject())
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s not found across frames: %w", desc, err)
-	}
-	elem, err := d.page.ElementFromObject(obj)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s: element from object failed: %w", desc, err)
-	}
-	if !d.matchesStateFilters(elem, sel) {
-		return nil, nil, fmt.Errorf("%s found across frames but state filters don't match", desc)
-	}
-	info := d.elementInfo(elem)
-	return elem, info, nil
-}
-
-// findByTextAtAcrossRoots returns the Nth (0-based) text match that matches the
-// whole selector across every
-// same-origin root reachable from the top frame — top doc, same-origin
-// iframe documents, and open shadow roots. This is the index-aware sibling
-// of findByCSSAcrossFrames and the cross-root sibling of findByText's
-// AX-tree cascade. AX-tree queries root at the top-frame body and can't
-// enumerate iframe / shadow-DOM matches, so combining `text` + `nth` used
-// to silently fall back to the closest in-range top-frame element (issue
-// #72). Routing index-bearing text selectors through this path makes the
-// match list deterministic and surfaces a clear out-of-range error.
-func (d *Driver) findByTextAtAcrossRoots(text string, nth int, sel query) (*rod.Element, *core.ElementInfo, error) {
-	n := 0
-	for i := 0; ; i++ {
-		countRes, err := d.page.Evaluate(rod.Eval(`(t, n) => window.__maestro.findByTextAt_count(t, n)`, text, i))
-		if err != nil {
-			return nil, nil, fmt.Errorf("text '%s' index %d: %w", text, nth, err)
-		}
-		if countRes == nil || i >= countRes.Value.Int() {
-			return nil, nil, fmt.Errorf("text '%s' index %d: only %d match(es) found across same-origin roots", text, nth, n)
-		}
-		res, err := d.page.Evaluate(rod.Eval(`() => window.__maestro.findByTextAt_get()`).ByObject())
-		if err != nil {
-			return nil, nil, fmt.Errorf("text '%s' index %d: %w", text, nth, err)
-		}
-		elem, err := d.page.ElementFromObject(res)
-		if err != nil {
-			return nil, nil, fmt.Errorf("text '%s' index %d: element from object failed: %w", text, nth, err)
-		}
-		if !d.matchesStateFilters(elem, sel) {
-			continue
-		}
-		if n == nth {
-			return elem, d.elementInfo(elem), nil
-		}
-		n++
-	}
-}
-
-// axNodeToElement converts an AX tree node to a Rod Element.
-// Walks up text-node hits to their parent Element so callers always get an
-// interactable handle (Rod's Click() does not work on Node-but-not-Element
-// handles, and the AX tree's BackendDOMNodeID can legitimately point at a
-// #text node when the accessible name comes from a single text child).
+// axNodeToElement converts an AX tree node to its Element.
 func (d *Driver) axNodeToElement(node *proto.AccessibilityAXNode) (*rod.Element, error) {
-	resolve := &proto.DOMResolveNode{
-		BackendNodeID: node.BackendDOMNodeID,
-	}
-	remote, err := resolve.Call(d.page)
+	remote, err := proto.DOMResolveNode{BackendNodeID: node.BackendDOMNodeID}.Call(d.page)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve node: %w", err)
 	}
-
 	elem, err := d.page.ElementFromObject(remote.Object)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get element from object: %w", err)
 	}
-
-	// If the resolved handle is a text node (or other non-Element), walk up
-	// to the nearest ancestor Element. nodeType 1 === Element. Rod's
-	// elem.Parent() returns the parent in the DOM tree which, for a text
-	// node, is the element whose accessible name was just derived from it.
-	if nt, err := elem.Eval(`() => this && this.nodeType`); err == nil && nt != nil && nt.Value.Int() != 1 {
-		if pelem, err := elem.Parent(); err == nil && pelem != nil {
-			return pelem, nil
-		}
-	}
-
-	return elem, nil
+	return toElement(elem)
 }
 
-// matchesStateFilters checks if a Rod element matches the selector's state filters and the rest of its fields.
-func (d *Driver) matchesStateFilters(elem *rod.Element, sel query) bool {
-	if sel.Enabled != nil {
-		disabled, err := elem.Attribute("disabled")
-		if err != nil {
-			log.Printf("[browser] matchesStateFilters: Attribute(disabled) failed: %v", err)
-		}
-		isEnabled := disabled == nil
-		if isEnabled != *sel.Enabled {
-			return false
-		}
+// toElement returns node if it is an Element, else its parent: an accessible
+// name or a search hit can be a #text node, which Rod's Click() rejects.
+func toElement(node *rod.Element) (*rod.Element, error) {
+	nt, err := node.Eval(`() => this.nodeType`)
+	if err != nil {
+		return nil, fmt.Errorf("read node type: %w", err)
 	}
-	if sel.Checked != nil {
-		checked, err := elem.Property("checked")
-		if err == nil {
-			isChecked := checked.Bool()
-			if isChecked != *sel.Checked {
-				return false
-			}
-		}
+	if nt.Value.Int() == 1 {
+		return node, nil
 	}
-	if sel.Focused != nil {
-		// Check if element is focused using Evaluate
-		isFocused, err := elem.Eval(`() => document.activeElement === this`)
-		if err == nil {
-			if isFocused.Value.Bool() != *sel.Focused {
-				return false
-			}
-		}
+	parent, err := node.Parent()
+	if err != nil {
+		return nil, fmt.Errorf("parent of text node: %w", err)
 	}
-	if sel.Selected != nil {
-		selected, err := elem.Property("selected")
-		if err == nil {
-			isSelected := selected.Bool()
-			if isSelected != *sel.Selected {
-				return false
-			}
-		}
-	}
-	return d.matchesRest(elem, sel.rest)
+	return parent, nil
 }
 
-// matchesStateFiltersFromAXNode checks state filters using AX node properties.
-func (d *Driver) matchesStateFiltersFromAXNode(node *proto.AccessibilityAXNode, sel query) bool {
-	props := make(map[string]*proto.AccessibilityAXValue)
+// matchesStates reports whether node's states match sel's state filters; the
+// tree reports disabled, focused and selected only when true.
+func matchesStates(node *proto.AccessibilityAXNode, sel flow.Selector) bool {
+	props := map[string]string{}
 	for _, p := range node.Properties {
-		props[string(p.Name)] = p.Value
+		props[string(p.Name)] = p.Value.Value.String()
 	}
-
-	if sel.Enabled != nil {
-		if v, ok := props["disabled"]; ok {
-			isDisabled := v.Value.Bool()
-			if (*sel.Enabled) == isDisabled {
-				return false
-			}
-		}
-	}
-	if sel.Checked != nil {
-		if v, ok := props["checked"]; ok {
-			isChecked := v.Value.Str() == "true"
-			if *sel.Checked != isChecked {
-				return false
-			}
-		}
-	}
-	if sel.Focused != nil {
-		if v, ok := props["focused"]; ok {
-			isFocused := v.Value.Bool()
-			if *sel.Focused != isFocused {
-				return false
-			}
-		}
-	}
-	if sel.Selected != nil {
-		if v, ok := props["selected"]; ok {
-			isSelected := v.Value.Bool()
-			if *sel.Selected != isSelected {
-				return false
-			}
+	for _, f := range []struct {
+		want *bool
+		has  bool
+	}{
+		{sel.Enabled, props["disabled"] != "true"},
+		{sel.Checked, props["checked"] == "true"},
+		{sel.Focused, props["focused"] == "true"},
+		{sel.Selected, props["selected"] == "true"},
+	} {
+		if f.want != nil && *f.want != f.has {
+			return false
 		}
 	}
 	return true
@@ -878,21 +484,6 @@ func (d *Driver) calculateTimeout(optional bool, stepTimeoutMs int) time.Duratio
 		return time.Duration(optionalFindTimeoutMs) * time.Millisecond
 	}
 	return time.Duration(d.findTimeoutMs) * time.Millisecond
-}
-
-// cssEscape escapes a string for use in a CSS selector.
-func cssEscape(s string) string {
-	var b strings.Builder
-	for _, c := range s {
-		switch {
-		case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_':
-			b.WriteRune(c)
-		default:
-			b.WriteRune('\\')
-			b.WriteRune(c)
-		}
-	}
-	return b.String()
 }
 
 // looksLikeRegex returns true if the text contains regex metacharacters.

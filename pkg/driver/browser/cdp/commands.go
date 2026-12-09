@@ -3,6 +3,7 @@ package cdp
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -394,8 +395,7 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 			selectorType, selectorValue, timeoutMs).ByPromise(),
 	)
 	if err != nil {
-		// JS evaluation failed (e.g. page navigated) — element is gone
-		return successResult(fmt.Sprintf("Element %s is not visible", desc), nil)
+		return errorResult(err, fmt.Sprintf("Could not check whether %s is visible", desc))
 	}
 
 	if result.Value.Bool() {
@@ -1006,8 +1006,7 @@ func (d *Driver) waitUntilNotVisible(sel flow.Selector, timeoutMs int) *core.Com
 				selectorType, selectorValue, timeoutMs).ByPromise(),
 		)
 		if err != nil {
-			// JS eval failed (page navigated, etc.) — element is gone
-			return successResult(fmt.Sprintf("Element %s is no longer visible", desc), nil)
+			return errorResult(err, fmt.Sprintf("Could not check whether %s is visible", desc))
 		}
 		if result.Value.Bool() {
 			return successResult(fmt.Sprintf("Element %s is no longer visible", desc), nil)
@@ -1022,7 +1021,10 @@ func (d *Driver) waitUntilNotVisible(sel flow.Selector, timeoutMs int) *core.Com
 	deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
 	for time.Now().Before(deadline) {
 		_, info, err := d.findElementOnce(sel)
-		if err != nil || info == nil || !info.Visible {
+		if err != nil && !errors.Is(err, errNotFound) {
+			return errorResult(err, fmt.Sprintf("Could not check whether %s is visible", desc))
+		}
+		if err != nil || !info.Visible {
 			return successResult(fmt.Sprintf("Element %s is no longer visible", desc), nil)
 		}
 		time.Sleep(100 * time.Millisecond)
