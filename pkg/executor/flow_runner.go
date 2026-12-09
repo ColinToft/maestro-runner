@@ -586,7 +586,7 @@ func (fr *FlowRunner) dispatch(step flow.Step, sink screenshotSink) *core.Comman
 // the step may run.
 func (fr *FlowRunner) refuseUnreadableFields(step flow.Step) *core.CommandResult {
 	ruledOut := func(c flow.Condition) bool { return conditionRuledOut(c, fr.driver) }
-	if err := flow.UnsupportedFieldsError(step, fr.driver.ReadableSelectorFields(), ruledOut); err != nil {
+	if err := flow.UnsupportedFieldsError(step, fr.driver.UnreadableFields, ruledOut); err != nil {
 		return &core.CommandResult{Success: false, Error: err, Message: err.Error()}
 	}
 	return nil

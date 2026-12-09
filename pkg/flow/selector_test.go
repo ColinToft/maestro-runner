@@ -939,8 +939,8 @@ func TestSelector_IsEmpty_NewFields(t *testing.T) {
 	}
 }
 
-// CheckUnsupportedFields names, in field order and once each, every set field
-// outside the readable set, relative selectors' fields included.
+// CheckUnsupportedFields names, in field order and once each, every field the
+// driver leaves unread, in sel and in each relative selector nested in it.
 func TestCheckUnsupportedFields(t *testing.T) {
 	readable := SelectorFieldSet("text", "id", "childOf", "below", "containsDescendants")
 	tests := []struct {
@@ -958,16 +958,68 @@ func TestCheckUnsupportedFields(t *testing.T) {
 		{"inside containsDescendants", Selector{ID: "row", ContainsDescendants: []*Selector{{ID: "a"}, {ID: "b", Focused: boolPtr(false)}}}, readable, []string{"focused"}},
 		{"set at two depths, named once", Selector{Checked: boolPtr(true), Below: &Selector{Checked: boolPtr(false)}}, readable, []string{"checked"}},
 		{"empty set reads nothing", Selector{Text: "Login", Index: "1"}, map[string]bool{}, []string{"text", "index"}},
-		{"AllSelectorFields reads everything", Selector{CSS: "#x", Traits: "button", Nth: 2}, AllSelectorFields(), nil},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CheckUnsupportedFields(&tt.selector, tt.readable)
+			got := CheckUnsupportedFields(&tt.selector, func(s Selector) []string { return FieldsOutside(s, tt.readable) })
 			if !reflect.DeepEqual(got, tt.unsupported) {
 				t.Errorf("CheckUnsupportedFields()=%v, want %v", got, tt.unsupported)
 			}
 		})
+	}
+}
+
+// Each nested selector is judged on its own fields, so a combination rule
+// applies at every depth.
+func TestCheckUnsupportedFieldsJudgesEachSelectorAlone(t *testing.T) {
+	cssBesideText := func(s Selector) []string {
+		if s.CSS != "" && s.Text != "" {
+			return []string{"text"}
+		}
+		return nil
+	}
+	cases := []struct {
+		name string
+		sel  Selector
+		want []string
+	}{
+		{"alone", Selector{CSS: ".a"}, nil},
+		{"combined", Selector{CSS: ".a", Text: "b"}, []string{"text"}},
+		{"split across depths", Selector{CSS: ".a", Below: &Selector{Text: "b"}}, nil},
+		{"combined when nested", Selector{ID: "a", Below: &Selector{CSS: ".b", Text: "c"}}, []string{"text"}},
+	}
+	for _, c := range cases {
+		if got := CheckUnsupportedFields(&c.sel, cssBesideText); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// SetFields names a selector's own set fields in field order; FirstSet picks
+// the earliest of an order that the selector sets.
+func TestSetFieldsAndFirstSet(t *testing.T) {
+	sel := Selector{Role: "button", Text: "Save", CSS: ".b", Below: &Selector{ID: "x"}}
+	if got, want := SetFields(sel), []string{"text", "css", "role", "below"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("SetFields = %v, want %v", got, want)
+	}
+	if got := SetFields(Selector{}); got != nil {
+		t.Errorf("SetFields(empty) = %v, want nil", got)
+	}
+	order := []string{"css", "role", "id", "text"}
+	for _, c := range []struct {
+		sel  Selector
+		want string
+	}{
+		{sel, "css"},
+		{Selector{Role: "button", Text: "Save"}, "role"},
+		{Selector{Text: "Save", ID: "a"}, "id"},
+		{Selector{Enabled: boolPtr(true)}, ""},
+		{Selector{}, ""},
+	} {
+		if got := FirstSet(c.sel, order); got != c.want {
+			t.Errorf("FirstSet(%s) = %q, want %q", c.sel.Describe(), got, c.want)
+		}
 	}
 }
 
@@ -1119,7 +1171,7 @@ func TestUnsupportedFieldsError(t *testing.T) {
 		{"runFlow when on its platform", &RunFlowStep{When: &Condition{Platform: "iOS", Visible: &Selector{ID: "a", Checked: &yes}}}, true},
 	}
 	for _, c := range cases {
-		err := UnsupportedFieldsError(c.step, readable, onIOS)
+		err := UnsupportedFieldsError(c.step, func(s Selector) []string { return FieldsOutside(s, readable) }, onIOS)
 		if (err != nil) != c.refused {
 			t.Errorf("%s: refused = %v, want %v (%v)", c.name, err != nil, c.refused, err)
 		}

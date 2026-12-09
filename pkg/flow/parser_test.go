@@ -3,6 +3,7 @@ package flow
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -1939,6 +1940,32 @@ func TestParse_SwipeToRejectsAmbiguousShapes(t *testing.T) {
 	for name, body := range cases {
 		if _, err := Parse([]byte("- swipe: "+body+"\n"), "test.yaml"); err == nil {
 			t.Errorf("%s: expected a parse error", name)
+		}
+	}
+}
+
+// inputText's text: is the typed text and never a selector field, in every form.
+func TestInputTextTextNeverLandsInTheSelector(t *testing.T) {
+	cases := []struct {
+		yaml     string
+		selector Selector
+	}{
+		{`- inputText: hello`, Selector{}},
+		{`- inputText: {text: hello}`, Selector{}},
+		{`- inputText: {text: hello, id: field}`, Selector{ID: "field"}},
+		{`- inputText: {text: hello, css: "#field"}`, Selector{CSS: "#field"}},
+	}
+	for _, c := range cases {
+		f, err := Parse([]byte("appId: x\n---\n"+c.yaml+"\n"), "f.yaml")
+		if err != nil {
+			t.Fatalf("%s: %v", c.yaml, err)
+		}
+		s := f.Steps[0].(*InputTextStep)
+		if s.Text != "hello" {
+			t.Errorf("%s: Text = %q, want hello", c.yaml, s.Text)
+		}
+		if got, want := SetFields(s.Selector), SetFields(c.selector); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: selector sets %v, want %v", c.yaml, got, want)
 		}
 	}
 }

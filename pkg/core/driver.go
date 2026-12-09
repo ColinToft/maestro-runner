@@ -40,9 +40,10 @@ type Driver interface {
 	// external cancellation (e.g. runFlow timeout) can interrupt them.
 	SetContext(ctx context.Context)
 
-	// ReadableSelectorFields is the set of selector fields (YAML names) this
-	// driver matches; the executor refuses a step whose selector sets any other.
-	ReadableSelectorFields() map[string]bool
+	// UnreadableFields names the fields of sel itself (not its nested relative
+	// selectors) that this driver would ignore, alone or in combination; the
+	// executor refuses a step for which it names any.
+	UnreadableFields(sel flow.Selector) []string
 }
 
 // CommandResult represents the outcome of executing a single command

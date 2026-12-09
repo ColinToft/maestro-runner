@@ -18,6 +18,7 @@ import (
 func TestRunnerRefusesFieldsTheDriverCannotRead(t *testing.T) {
 	yes := true
 	readable := flow.SelectorFieldSet("text", "id", "below")
+	outside := func(s flow.Selector) []string { return flow.FieldsOutside(s, readable) }
 	tap := func(sel flow.Selector) *flow.TapOnStep {
 		return &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: sel}
 	}
@@ -85,7 +86,7 @@ func TestRunnerRefusesFieldsTheDriverCannotRead(t *testing.T) {
 						backs = append(backs, step.Describe())
 					}
 					for _, sel := range flow.ExtractSelectors(step) {
-						if len(flow.CheckUnsupportedFields(sel, readable)) > 0 {
+						if len(flow.CheckUnsupportedFields(sel, outside)) > 0 {
 							unreadSeen = append(unreadSeen, step.Describe())
 						}
 						if sel.ID == "gate" {

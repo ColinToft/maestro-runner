@@ -520,18 +520,34 @@ func (d *Driver) GetState() *core.StateSnapshot {
 	return state
 }
 
-// readableFields are the selector fields devicelab matches: the native ones,
-// and the web ones its WebView path reads (browserSelectorTypeValue).
+// readableFields are the fields the native path reads on a selector with no main field.
 var readableFields = flow.SelectorFieldSet(
-	"text", "id", "css", "width", "height", "tolerance",
-	"enabled", "selected", "checked", "focused", "index",
+	"width", "height", "tolerance", "enabled", "selected", "checked", "focused", "index",
 	"childOf", "below", "above", "leftOf", "rightOf",
 	"containsChild", "containsDescendants", "insideOf",
-	"testId", "name", "placeholder", "href", "alt", "title", "role", "textRegex", "textContains",
 )
 
-// ReadableSelectorFields implements core.Driver.
-func (d *Driver) ReadableSelectorFields() map[string]bool { return readableFields }
+// webMainFields are the fields the WebView finder picks one of, in its order.
+var webMainFields = []string{
+	"css", "testId", "name", "placeholder", "href", "alt", "title", "role", "id", "text", "textContains", "textRegex",
+}
+
+// UnreadableFields implements core.Driver. A WebView may connect at any find,
+// and its finder reads only the one main field it picks, so beside a main
+// field every other field is unread; without one, the native set applies.
+func (d *Driver) UnreadableFields(sel flow.Selector) []string {
+	main := flow.FirstSet(sel, webMainFields)
+	if main == "" {
+		return flow.FieldsOutside(sel, readableFields)
+	}
+	var unread []string
+	for _, name := range flow.SetFields(sel) {
+		if name != main {
+			unread = append(unread, name)
+		}
+	}
+	return unread
+}
 
 // GetPlatformInfo returns device/platform information.
 func (d *Driver) GetPlatformInfo() *core.PlatformInfo {

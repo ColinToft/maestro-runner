@@ -3,6 +3,7 @@ package flow
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -361,7 +362,10 @@ var selectorFields = []selectorField{
 // form in which a driver declares the fields it reads; it panics on a name that
 // is no selector field.
 func SelectorFieldSet(names ...string) map[string]bool {
-	known := AllSelectorFields()
+	known := make(map[string]bool, len(selectorFields))
+	for _, f := range selectorFields {
+		known[f.Name] = true
+	}
 	set := make(map[string]bool, len(names))
 	for _, n := range names {
 		if !known[n] {
@@ -372,19 +376,42 @@ func SelectorFieldSet(names ...string) map[string]bool {
 	return set
 }
 
-// AllSelectorFields is the set of every selector field.
-func AllSelectorFields() map[string]bool {
-	all := make(map[string]bool, len(selectorFields))
+// SetFields returns the fields sel itself sets, in field order; nested relative selectors are not entered.
+func SetFields(sel Selector) []string {
+	var set []string
 	for _, f := range selectorFields {
-		all[f.Name] = true
+		if f.IsSet(&sel) {
+			set = append(set, f.Name)
+		}
 	}
-	return all
+	return set
 }
 
-// CheckUnsupportedFields returns the names of selector fields, in sel or any
-// relative selector nested in it, that are set but not in readable, each once.
-// Nil if every set field is readable.
-func CheckUnsupportedFields(sel *Selector, readable map[string]bool) []string {
+// FieldsOutside returns the fields sel itself sets that are not in readable.
+func FieldsOutside(sel Selector, readable map[string]bool) []string {
+	var outside []string
+	for _, name := range SetFields(sel) {
+		if !readable[name] {
+			outside = append(outside, name)
+		}
+	}
+	return outside
+}
+
+// FirstSet returns the first field in order that sel sets, or "" if it sets none of them.
+func FirstSet(sel Selector, order []string) string {
+	set := SetFields(sel)
+	for _, name := range order {
+		if slices.Contains(set, name) {
+			return name
+		}
+	}
+	return ""
+}
+
+// CheckUnsupportedFields returns the fields that unreadable reports for sel
+// and for each relative selector nested in it, each once. Nil if none.
+func CheckUnsupportedFields(sel *Selector, unreadable func(Selector) []string) []string {
 	var unsupported []string
 	seen := map[string]bool{}
 	var walk func(*Selector)
@@ -392,10 +419,10 @@ func CheckUnsupportedFields(sel *Selector, readable map[string]bool) []string {
 		if s == nil {
 			return
 		}
-		for _, f := range selectorFields {
-			if f.IsSet(s) && !readable[f.Name] && !seen[f.Name] {
-				seen[f.Name] = true
-				unsupported = append(unsupported, f.Name)
+		for _, name := range unreadable(*s) {
+			if !seen[name] {
+				seen[name] = true
+				unsupported = append(unsupported, name)
 			}
 		}
 		for _, r := range []*Selector{s.ChildOf, s.Below, s.Above, s.LeftOf, s.RightOf, s.ContainsChild, s.InsideOf} {
@@ -421,11 +448,11 @@ func (e *UnreadableFieldsError) Error() string {
 }
 
 // UnsupportedFieldsError is the one refusal for a step whose selectors set a
-// field outside readable: such a step would otherwise run with that field
+// field that unreadable reports: such a step would otherwise run with that field
 // ignored and check less than it states. A condition that ruledOut excludes
 // (its platform: names another platform) never reads its selectors, so they
 // are not refused. Nil when the step may run.
-func UnsupportedFieldsError(step Step, readable map[string]bool, ruledOut func(Condition) bool) error {
+func UnsupportedFieldsError(step Step, unreadable func(Selector) []string, ruledOut func(Condition) bool) error {
 	skip := map[*Selector]bool{}
 	for _, c := range StepConditions(step) {
 		if ruledOut(*c) {
@@ -436,7 +463,7 @@ func UnsupportedFieldsError(step Step, readable map[string]bool, ruledOut func(C
 		if skip[sel] {
 			continue
 		}
-		if fields := CheckUnsupportedFields(sel, readable); len(fields) > 0 {
+		if fields := CheckUnsupportedFields(sel, unreadable); len(fields) > 0 {
 			return &UnreadableFieldsError{Selector: sel.Describe(), Fields: fields}
 		}
 	}

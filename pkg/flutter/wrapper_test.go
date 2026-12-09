@@ -1,6 +1,7 @@
 package flutter
 
 import (
+	"reflect"
 	"context"
 	"fmt"
 	"testing"
@@ -31,7 +32,9 @@ func (m *mockDriver) GetPlatformInfo() *core.PlatformInfo    { return &core.Plat
 func (m *mockDriver) SetFindTimeout(ms int)                  {}
 func (m *mockDriver) SetWaitForIdleTimeout(ms int) error     { return nil }
 func (m *mockDriver) SetContext(context.Context)              {}
-func (m *mockDriver) ReadableSelectorFields() map[string]bool { return m.readable }
+func (m *mockDriver) UnreadableFields(sel flow.Selector) []string {
+	return flow.FieldsOutside(sel, m.readable)
+}
 
 func TestFlutterDriver_PassThrough_Success(t *testing.T) {
 	inner := &mockDriver{
@@ -377,12 +380,13 @@ func TestFlutterDriver_PassThrough_Screenshot(t *testing.T) {
 	}
 }
 
-// The wrapper reads the selector fields its inner driver reads.
-func TestFlutterDriver_ReadableSelectorFieldsAreInner(t *testing.T) {
+// The wrapper leaves unread what its inner driver leaves unread.
+func TestFlutterDriver_UnreadableFieldsAreInner(t *testing.T) {
+	yes := true
 	inner := &mockDriver{readable: flow.SelectorFieldSet("text", "checked")}
-	got := (&FlutterDriver{inner: inner}).ReadableSelectorFields()
-	if len(got) != 2 || !got["text"] || !got["checked"] {
-		t.Errorf("ReadableSelectorFields() = %v, want the inner driver's", got)
+	got := (&FlutterDriver{inner: inner}).UnreadableFields(flow.Selector{Text: "a", Checked: &yes, ID: "b", Focused: &yes})
+	if want := []string{"id", "focused"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("UnreadableFields() = %v, want the inner driver's %v", got, want)
 	}
 }
 

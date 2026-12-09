@@ -234,13 +234,13 @@ var readableFields = map[string]map[string]bool{
 	),
 }
 
-// ReadableSelectorFields implements core.Driver.
-func (d *Driver) ReadableSelectorFields() map[string]bool {
+// UnreadableFields implements core.Driver: any field outside the platform's set, in any combination.
+func (d *Driver) UnreadableFields(sel flow.Selector) []string {
 	fields, ok := readableFields[d.platform]
 	if !ok {
 		panic(fmt.Sprintf("appium: no selector fields for platform %q", d.platform))
 	}
-	return fields
+	return flow.FieldsOutside(sel, fields)
 }
 
 // GetPlatformInfo implements core.Driver.

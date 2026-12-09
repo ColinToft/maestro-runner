@@ -426,8 +426,10 @@ var readableFields = flow.SelectorFieldSet(
 	"containsChild", "containsDescendants", "insideOf",
 )
 
-// ReadableSelectorFields implements core.Driver.
-func (d *Driver) ReadableSelectorFields() map[string]bool { return readableFields }
+// UnreadableFields implements core.Driver: any field outside readableFields, in any combination.
+func (d *Driver) UnreadableFields(sel flow.Selector) []string {
+	return flow.FieldsOutside(sel, readableFields)
+}
 
 // GetPlatformInfo returns device/platform information.
 func (d *Driver) GetPlatformInfo() *core.PlatformInfo {
