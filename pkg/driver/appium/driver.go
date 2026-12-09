@@ -235,28 +235,18 @@ var readableFields = map[string]map[string]bool{
 	),
 }
 
-// sizeFields are the fields the native id and text finds never read.
-var sizeFields = flow.SelectorFieldSet("width", "height", "tolerance")
-
-// UnreadableFields implements core.Driver: fields outside the platform's set;
-// where findElementForTap's text find may answer, everything beside text but
-// index; where findElementDirect's native finds may answer, text and size
-// beside id, since id is tried first and alone; and what
-// flow.RelativeResolverIgnores names.
+// UnreadableFields implements core.Driver: fields outside the platform's set,
+// and what flow.RelativeResolverIgnores names; a native find answers only a
+// selector that sets nothing but its one field.
 func (d *Driver) UnreadableFields(sel flow.Selector) []string {
 	fields, ok := readableFields[d.platform]
 	if !ok {
 		panic(fmt.Sprintf("appium: no selector fields for platform %q", d.platform))
 	}
-	native := !sel.HasRelativeSelector() && !sel.HasNonZeroIndex()
-	tapText := native && sel.Text != ""
-	direct := native && sel.Enabled == nil && sel.Selected == nil && sel.Checked == nil && sel.Focused == nil
 	relative := flow.RelativeResolverIgnores(sel)
 	var unread []string
 	for _, name := range flow.SetFields(sel) {
-		if !fields[name] || slices.Contains(relative, name) ||
-			(tapText && name != "text" && name != "index") ||
-			(direct && sel.ID != "" && (name == "text" || sizeFields[name])) {
+		if !fields[name] || slices.Contains(relative, name) {
 			unread = append(unread, name)
 		}
 	}
@@ -466,7 +456,7 @@ func (d *Driver) findElementDirect(sel flow.Selector) (*core.ElementInfo, error)
 
 // setsOnly reports whether sel sets no field but field, the one a native lookup checks.
 func setsOnly(sel flow.Selector, field string) bool {
-	return flow.CheckUnsupportedFields(&sel, flow.SelectorFieldSet(field)) == nil
+	return slices.Equal(flow.SetFields(sel), []string{field})
 }
 
 // escapeUIAutomatorString escapes only double quotes for UiAutomator string.
