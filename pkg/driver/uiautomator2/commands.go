@@ -278,11 +278,20 @@ func (d *Driver) inputText(step *flow.InputTextStep) *core.CommandResult {
 
 	// If selector provided, find element and type into it
 	if !step.Selector.IsEmpty() {
-		elem, _, err := d.findElement(step.Selector, step.IsOptional(), step.TimeoutMs)
+		elem, info, err := d.findElement(step.Selector, step.IsOptional(), step.TimeoutMs)
 		if err != nil {
 			return errorResult(err, fmt.Sprintf("Element not found: %v", err))
 		}
-		if err := elem.SendKeys(text); err != nil {
+		if elem == nil {
+			// The page source answered with bounds only: focus the element, then type.
+			x, y := info.Bounds.Center()
+			if err := d.client.Click(x, y); err != nil {
+				return errorResult(err, fmt.Sprintf("Failed to focus element: %v", err))
+			}
+			if err := d.client.SendKeyActions(text); err != nil {
+				return errorResult(err, fmt.Sprintf("Failed to input text: %v", err))
+			}
+		} else if err := elem.SendKeys(text); err != nil {
 			return errorResult(err, fmt.Sprintf("Failed to input text: %v", err))
 		}
 	} else {

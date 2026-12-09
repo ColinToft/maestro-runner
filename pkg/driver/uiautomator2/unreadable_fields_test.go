@@ -1,6 +1,7 @@
 package uiautomator2
 
 import (
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -121,5 +122,39 @@ func TestRelativeSelectorReadsEveryAnchorAndState(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: found %q (%v), want %q", c.name, got, err, c.want)
 		}
+	}
+}
+
+// inputText on an element only the page source answers focuses it by tapping
+// its centre, then types; it never needs a native element.
+func TestInputTextIntoAPageSourceElementTapsThenTypes(t *testing.T) {
+	var calls []string
+	record := func(name string) func(w http.ResponseWriter, r *http.Request) {
+		return func(w http.ResponseWriter, r *http.Request) {
+			calls = append(calls, name)
+			writeJSON(w, map[string]interface{}{"value": nil})
+		}
+	}
+	server := setupMockServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
+		"GET /appium/device/info": func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, map[string]interface{}{"value": map[string]interface{}{"realDisplaySize": "1080x2400"}})
+		},
+		"GET /source": func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, map[string]interface{}{
+				"value": `<hierarchy><node text="Email" class="android.widget.EditText" bounds="[0,100][200,140]" enabled="true" displayed="true"/></hierarchy>`,
+			})
+		},
+		"POST /appium/gestures/click": record("click"),
+		"POST /actions":               record("type"),
+	})
+	defer server.Close()
+
+	driver := New(newMockHTTPClient(server.URL).Client, nil, nil)
+	result := driver.Execute(&flow.InputTextStep{Text: "a@b.c", Selector: flow.Selector{Text: "Email", Width: 200, Height: 40}})
+	if !result.Success {
+		t.Fatalf("inputText failed: %v", result.Error)
+	}
+	if strings.Join(calls, ",") != "click,type" {
+		t.Errorf("calls = %v, want a tap then typing", calls)
 	}
 }
