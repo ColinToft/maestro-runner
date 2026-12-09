@@ -75,15 +75,14 @@ type Driver struct {
 	// Keyboard auto-dismiss: set after inputText/inputRandom, checked on next tap/assert
 	lastStepWasInput bool
 
-	// Selector validation dedup
 }
 
 // New creates a new UIAutomator2 driver.
 func New(client UIA2Client, info *core.PlatformInfo, device ShellExecutor) *Driver {
 	return &Driver{
-		client: client,
-		info:   info,
-		device: device,
+		client:       client,
+		info:         info,
+		device:       device,
 	}
 }
 
@@ -134,10 +133,6 @@ func (d *Driver) SetWaitForIdleTimeout(ms int) error {
 // Execute runs a single step and returns the result.
 func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 	start := time.Now()
-
-	if err := flow.UnsupportedFieldsError(step, "android"); err != nil {
-		return &core.CommandResult{Success: false, Error: err, Message: err.Error(), Duration: time.Since(start)}
-	}
 
 	var result *core.CommandResult
 	switch s := step.(type) {

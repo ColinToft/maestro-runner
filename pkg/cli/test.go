@@ -819,12 +819,6 @@ func executeTest(cfg *RunConfig) error {
 	}
 	logger.Info("Validated %d flow(s)", len(flows))
 
-	if cfg.Platform != "" {
-		if err := refuseUnsupportedSelectors(flows, cfg.Platform); err != nil {
-			return err
-		}
-	}
-
 	// Pre-checks for iOS with direct WDA driver (not Appium).
 	// Appium handles everything via capabilities — no --app-file or --team-id needed.
 	if strings.EqualFold(cfg.Platform, "ios") && cfg.Driver != "appium" {
@@ -1030,25 +1024,6 @@ func validateAndParseFlows(cfg *RunConfig) ([]flow.Flow, error) {
 	}
 
 	return flows, nil
-}
-
-// refuseUnsupportedSelectors refuses the run before any device work when a
-// flow's top-level step sets a selector field the platform cannot read. Steps
-// nested in runFlow, repeat or retry meet the same refusal from the driver
-// when they execute.
-func refuseUnsupportedSelectors(flows []flow.Flow, platform string) error {
-	var problems []string
-	for _, f := range flows {
-		for _, step := range f.Steps {
-			if err := flow.UnsupportedFieldsError(step, platform); err != nil {
-				problems = append(problems, fmt.Sprintf("  %s: %v", f.SourcePath, err))
-			}
-		}
-	}
-	if len(problems) > 0 {
-		return fmt.Errorf("unsupported selector fields:\n%s", strings.Join(problems, "\n"))
-	}
-	return nil
 }
 
 // flowsUseClearState checks if any flow uses clearState (standalone or via launchApp).

@@ -6202,31 +6202,3 @@ func TestIsElementGone(t *testing.T) {
 		}
 	}
 }
-
-// A step whose selector, or a relative selector nested in it, sets a field
-// iOS cannot read is refused before any device call (the driver here has no
-// client, so reaching the device would panic).
-func TestExecuteRefusesFieldsIOSCannotRead(t *testing.T) {
-	yes := true
-	cases := []struct {
-		name  string
-		step  flow.Step
-		field string
-	}{
-		{"focused", &flow.TapOnStep{Selector: flow.Selector{ID: "f", Focused: &yes}}, "focused"},
-		{"checked", &flow.AssertVisibleStep{Selector: flow.Selector{ID: "c", Checked: &yes}}, "checked"},
-		{"nested checked", &flow.TapOnStep{Selector: flow.Selector{ID: "x", Below: &flow.Selector{ID: "y", Checked: &yes}}}, "checked"},
-		{"wait condition", &flow.WaitUntilStep{Visible: &flow.Selector{ID: "w", Focused: &yes}}, "focused"},
-	}
-	for _, c := range cases {
-		d := &Driver{}
-		result := d.Execute(c.step)
-		if result.Success {
-			t.Errorf("%s: expected refusal", c.name)
-			continue
-		}
-		if !strings.Contains(result.Error.Error(), c.field) || !strings.Contains(result.Error.Error(), "ios cannot read") {
-			t.Errorf("%s: error should name %q and ios, got %v", c.name, c.field, result.Error)
-		}
-	}
-}

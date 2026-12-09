@@ -349,6 +349,15 @@ var platformSupportedFields = map[string]map[string]bool{
 	},
 }
 
+// The mock driver is a test double that reads every field.
+func init() {
+	all := map[string]bool{}
+	for _, f := range selectorFields {
+		all[f.Name] = true
+	}
+	platformSupportedFields["mock"] = all
+}
+
 // selectorFieldNames maps each selector field to its YAML tag name.
 // Only includes fields that are actual element-matching criteria (not inline step properties).
 type selectorField struct {
@@ -391,13 +400,11 @@ var selectorFields = []selectorField{
 
 // CheckUnsupportedFields returns the names of selector fields, in sel or any
 // relative selector nested in it, that are set but not supported on the given
-// platform ("android", "ios", "web"; case ignored), each once. Returns nil if
-// every set field is supported or the platform has no table.
+// platform ("android", "ios", "web", "mock"; case ignored), each once. Nil if
+// every set field is supported; callers resolve an unknown platform first
+// (UnsupportedFieldsError refuses it).
 func CheckUnsupportedFields(sel *Selector, platform string) []string {
 	supported := platformSupportedFields[strings.ToLower(platform)]
-	if supported == nil {
-		return nil
-	}
 	var unsupported []string
 	seen := map[string]bool{}
 	var walk func(*Selector)
@@ -427,6 +434,9 @@ func CheckUnsupportedFields(sel *Selector, platform string) []string {
 // field ignored and check less than it states. Nil when every field is
 // supported.
 func UnsupportedFieldsError(step Step, platform string) error {
+	if platformSupportedFields[strings.ToLower(platform)] == nil {
+		return fmt.Errorf("no selector-field table for platform %q", platform)
+	}
 	for _, sel := range ExtractSelectors(step) {
 		if fields := CheckUnsupportedFields(sel, platform); len(fields) > 0 {
 			return fmt.Errorf("selector %s uses %s, which %s cannot read", sel.Describe(), strings.Join(fields, ", "), platform)
@@ -485,6 +495,9 @@ func ExtractSelectors(step Step) []*Selector {
 			addSel(s.When.Visible)
 			addSel(s.When.NotVisible)
 		}
+	case *RepeatStep:
+		addSel(s.While.Visible)
+		addSel(s.While.NotVisible)
 	}
 
 	return selectors

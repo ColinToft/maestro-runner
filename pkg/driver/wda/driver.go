@@ -1,10 +1,10 @@
 package wda
 
 import (
+	"os"
 	"context"
 	"fmt"
 	"log"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -207,10 +207,6 @@ func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 			Message:  d.crashAbortReason,
 			Duration: time.Since(start),
 		}
-	}
-
-	if err := flow.UnsupportedFieldsError(step, "ios"); err != nil {
-		return &core.CommandResult{Success: false, Error: err, Message: err.Error(), Duration: time.Since(start)}
 	}
 
 	var result *core.CommandResult
@@ -983,12 +979,12 @@ func (d *Driver) getElementInfo(elemID string) (*core.ElementInfo, error) {
 	}
 
 	var (
-		text                               string
-		elemName                           string
-		x, y, w, h                         int
-		displayed                          bool
+		text      string
+		elemName  string
+		x, y, w, h int
+		displayed bool
 		textErr, rectErr, dispErr, nameErr error
-		wg                                 sync.WaitGroup
+		wg sync.WaitGroup
 	)
 
 	wg.Add(4)

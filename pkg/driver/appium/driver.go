@@ -125,13 +125,6 @@ func deepCopyCaps(caps map[string]interface{}) map[string]interface{} {
 // Execute implements core.Driver.
 func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 	start := time.Now()
-	platform := d.platform
-	if platform == "" {
-		platform = "android"
-	}
-	if err := flow.UnsupportedFieldsError(step, platform); err != nil {
-		return &core.CommandResult{Success: false, Error: err, Message: err.Error(), Duration: time.Since(start)}
-	}
 	result := d.executeStep(step)
 	result.Duration = time.Since(start)
 	return result
@@ -292,7 +285,6 @@ func (d *Driver) getFindTimeout() time.Duration {
 
 // findElement finds an element by selector with timeout.
 func (d *Driver) findElement(sel flow.Selector, timeout time.Duration) (*core.ElementInfo, error) {
-
 	if timeout <= 0 {
 		timeout = d.getFindTimeout()
 	}

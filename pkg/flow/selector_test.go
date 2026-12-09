@@ -1019,13 +1019,13 @@ func TestCheckUnsupportedFields(t *testing.T) {
 			unsupported: nil,
 		},
 		{
-			name:        "unknown platform - no warnings",
+			name:        "unknown platform - no field is readable",
 			selector:    Selector{Placeholder: "Search"},
 			platform:    "unknown",
-			unsupported: nil,
+			unsupported: []string{"placeholder"},
 		},
 		{
-			name:        "empty selector - no warnings",
+			name:        "empty selector - nothing unsupported",
 			selector:    Selector{},
 			platform:    "android",
 			unsupported: nil,
@@ -1196,7 +1196,11 @@ func TestUnsupportedFieldsError(t *testing.T) {
 		{"swipe to: selector", &SwipeStep{Selector: &Selector{ID: "a"}, To: &Selector{ID: "b", Focused: &yes}}, "ios", true},
 		{"condition notVisible", &AssertConditionStep{Condition: Condition{NotVisible: &Selector{Placeholder: "Search"}}}, "android", true},
 		{"step without selectors", &BackStep{}, "ios", false},
-		{"unknown platform", &TapOnStep{Selector: Selector{CSS: "#x"}}, "tvos", false},
+		{"repeat while", &RepeatStep{While: Condition{Visible: &Selector{ID: "a", Focused: &yes}}}, "ios", true},
+		{"runFlow when", &RunFlowStep{When: &Condition{NotVisible: &Selector{ID: "a", Checked: &yes}}}, "ios", true},
+		{"mock reads every field", &TapOnStep{Selector: Selector{CSS: "#x", Checked: &yes, Focused: &yes}}, "mock", false},
+		{"unknown platform", &TapOnStep{Selector: Selector{ID: "a"}}, "tvos", true},
+		{"empty platform", &TapOnStep{Selector: Selector{ID: "a"}}, "", true},
 	}
 	for _, c := range cases {
 		err := UnsupportedFieldsError(c.step, c.platform)

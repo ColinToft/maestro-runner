@@ -2855,26 +2855,6 @@ func TestFindByTapOnNewSelectors(t *testing.T) {
 	}
 }
 
-func TestExecuteRefusesUnsupportedFields(t *testing.T) {
-	ts := newTestServer()
-	defer ts.Close()
-
-	d := newSelectorTestDriver(t, ts)
-	defer d.Close()
-
-	// width cannot be read on web: the step is refused rather than run with
-	// the field ignored.
-	result := d.Execute(&flow.AssertVisibleStep{
-		Selector: flow.Selector{Text: "Submit Form", Width: 100},
-	})
-	if result.Success {
-		t.Fatal("expected the step refused for its unsupported width field")
-	}
-	if !strings.Contains(result.Error.Error(), "width") {
-		t.Errorf("refusal should name width, got %v", result.Error)
-	}
-}
-
 func TestFindByAttributeNotFound(t *testing.T) {
 	ts := newTestServer()
 	defer ts.Close()

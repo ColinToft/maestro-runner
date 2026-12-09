@@ -334,8 +334,78 @@ func (fr *FlowRunner) executeStep(idx int, step flow.Step) (report.Status, strin
 	fr.script.ExpandStep(step)
 
 	// Execute step - route to appropriate handler
-	var result *core.CommandResult
+	result := fr.refuseUnreadableFields(step)
+	if result == nil {
+		result = fr.dispatchStep(idx, step, &artifacts)
+	}
 
+	stepDuration := time.Since(stepStart).Milliseconds()
+
+	// Determine status and error
+	var status report.Status
+	var errorInfo *report.Error
+	var errorMsg string
+
+	if result.Success {
+		status = report.StatusPassed
+		logger.Debug("Step %d completed successfully (%dms): %s", idx, stepDuration, step.Describe())
+	} else {
+		status = report.StatusFailed
+		errorInfo = commandResultToError(result)
+		if errorInfo != nil {
+			errorMsg = errorInfo.Message
+		}
+		// Enrich error with WebView/CDP context
+		if errorInfo != nil {
+			cdpAvailable := false
+			if provider, ok := fr.driver.(core.CDPStateProvider); ok {
+				if cdp := provider.CDPState(); cdp != nil && cdp.Available {
+					enrichErrorWithCDP(errorInfo, cdp)
+					cdpAvailable = true
+				}
+			}
+			// If CDP is not available, do an on-demand WebView check.
+			// This is ~30ms (accessibility tree scan) — acceptable on failure.
+			if !cdpAvailable {
+				if detector, ok := fr.driver.(core.WebViewDetector); ok {
+					if wv, err := detector.DetectWebView(); err == nil && wv != nil {
+						enrichErrorWithWebView(errorInfo, wv)
+					}
+				}
+			}
+		}
+		logger.Error("Step %d failed (%dms): %s - Error: %s", idx, stepDuration, step.Describe(), errorMsg)
+	}
+
+	// Capture after screenshot (on failure or always)
+	shouldCaptureAfter := captureAlways || (captureOnFailure && !result.Success)
+	if shouldCaptureAfter {
+		afterArtifacts := fr.captureArtifacts(idx, "after")
+		artifacts.ScreenshotAfter = afterArtifacts.ScreenshotAfter
+		artifacts.ViewHierarchy = afterArtifacts.ViewHierarchy
+	}
+
+	// Convert element info
+	var element *report.Element
+	if result.Element != nil {
+		element = commandResultToElement(result)
+	}
+
+	// Update report - use CommandEndWithSubs for compound steps
+	switch step.(type) {
+	case *flow.RepeatStep, *flow.RetryStep, *flow.RunFlowStep:
+		fr.flowWriter.CommandEndWithSubs(idx, status, element, errorInfo, artifacts, fr.subCommands)
+		fr.subCommands = nil // Clear after use
+	default:
+		fr.flowWriter.CommandEnd(idx, status, element, errorInfo, artifacts)
+	}
+
+	return status, errorMsg, stepDuration
+}
+
+// dispatchStep runs one top-level step through the handler for its kind.
+func (fr *FlowRunner) dispatchStep(idx int, step flow.Step, artifacts *report.CommandArtifacts) *core.CommandResult {
+	var result *core.CommandResult
 	switch s := step.(type) {
 	// JS/Scripting steps - handled by ScriptEngine
 	case *flow.DefineVariablesStep:
@@ -505,69 +575,22 @@ func (fr *FlowRunner) executeStep(idx int, step flow.Step) (report.Status, strin
 	default:
 		result = fr.driver.Execute(step)
 	}
+	return result
+}
 
-	stepDuration := time.Since(stepStart).Milliseconds()
-
-	// Determine status and error
-	var status report.Status
-	var errorInfo *report.Error
-	var errorMsg string
-
-	if result.Success {
-		status = report.StatusPassed
-		logger.Debug("Step %d completed successfully (%dms): %s", idx, stepDuration, step.Describe())
-	} else {
-		status = report.StatusFailed
-		errorInfo = commandResultToError(result)
-		if errorInfo != nil {
-			errorMsg = errorInfo.Message
-		}
-		// Enrich error with WebView/CDP context
-		if errorInfo != nil {
-			cdpAvailable := false
-			if provider, ok := fr.driver.(core.CDPStateProvider); ok {
-				if cdp := provider.CDPState(); cdp != nil && cdp.Available {
-					enrichErrorWithCDP(errorInfo, cdp)
-					cdpAvailable = true
-				}
-			}
-			// If CDP is not available, do an on-demand WebView check.
-			// This is ~30ms (accessibility tree scan) — acceptable on failure.
-			if !cdpAvailable {
-				if detector, ok := fr.driver.(core.WebViewDetector); ok {
-					if wv, err := detector.DetectWebView(); err == nil && wv != nil {
-						enrichErrorWithWebView(errorInfo, wv)
-					}
-				}
-			}
-		}
-		logger.Error("Step %d failed (%dms): %s - Error: %s", idx, stepDuration, step.Describe(), errorMsg)
+// refuseUnreadableFields fails a step whose selectors, a when: or while:
+// condition's included, set a field the driver's platform cannot read, before
+// anything runs it: such a step would otherwise check less than it states.
+// Nil when the step may run.
+func (fr *FlowRunner) refuseUnreadableFields(step flow.Step) *core.CommandResult {
+	platform := ""
+	if info := fr.driver.GetPlatformInfo(); info != nil {
+		platform = info.Platform
 	}
-
-	// Capture after screenshot (on failure or always)
-	shouldCaptureAfter := captureAlways || (captureOnFailure && !result.Success)
-	if shouldCaptureAfter {
-		afterArtifacts := fr.captureArtifacts(idx, "after")
-		artifacts.ScreenshotAfter = afterArtifacts.ScreenshotAfter
-		artifacts.ViewHierarchy = afterArtifacts.ViewHierarchy
+	if err := flow.UnsupportedFieldsError(step, platform); err != nil {
+		return &core.CommandResult{Success: false, Error: err, Message: err.Error()}
 	}
-
-	// Convert element info
-	var element *report.Element
-	if result.Element != nil {
-		element = commandResultToElement(result)
-	}
-
-	// Update report - use CommandEndWithSubs for compound steps
-	switch step.(type) {
-	case *flow.RepeatStep, *flow.RetryStep, *flow.RunFlowStep:
-		fr.flowWriter.CommandEndWithSubs(idx, status, element, errorInfo, artifacts, fr.subCommands)
-		fr.subCommands = nil // Clear after use
-	default:
-		fr.flowWriter.CommandEnd(idx, status, element, errorInfo, artifacts)
-	}
-
-	return status, errorMsg, stepDuration
+	return nil
 }
 
 // executeRepeat handles repeat step execution.
@@ -931,6 +954,78 @@ func (fr *FlowRunner) executeNestedStep(step flow.Step) *core.CommandResult {
 		fr.subCommands = nil
 	}
 
+	if result = fr.refuseUnreadableFields(step); result == nil {
+		result = fr.dispatchNestedStep(step)
+	}
+
+	duration := time.Since(start).Milliseconds()
+
+	var nestedSubCommands []report.Command
+	if isCompoundStep {
+		nestedSubCommands = fr.subCommands
+		fr.subCommands = parentSubCommands
+	}
+
+	// Enrich sub-step errors with runFlow timeout context
+	if !result.Success && fr.runFlowTimeout != "" && fr.ctx.Err() != nil {
+		result = fr.enrichTimeoutError(result)
+	}
+
+	// Track nested step counts (compound steps like runFlow/repeat/retry don't count themselves)
+	if !isCompoundStep {
+		if result.Success {
+			fr.stepsPassed++
+		} else {
+			fr.stepsFailed++
+		}
+	}
+
+	// Report nested step progress
+	if fr.config.OnNestedStep != nil && fr.depth > 0 {
+		errMsg := ""
+		if !result.Success && result.Error != nil {
+			errMsg = result.Error.Error()
+		}
+		fr.config.OnNestedStep(fr.depth, step.Describe(), result.Success, duration, errMsg)
+	}
+
+	// Add to parent's sub-commands for report
+	status := report.StatusPassed
+	if !result.Success {
+		status = report.StatusFailed
+	}
+
+	now := time.Now()
+	cmd := report.Command{
+		ID:        fmt.Sprintf("sub-%d", len(fr.subCommands)),
+		Index:     len(fr.subCommands),
+		Type:      string(step.Type()),
+		Label:     step.Label(),
+		YAML:      step.Describe(),
+		Status:    status,
+		StartTime: &start,
+		EndTime:   &now,
+		Duration:  &duration,
+		// nil unless this is a compound step
+		SubCommands: nestedSubCommands,
+	}
+
+	// Add error info if failed
+	if !result.Success && result.Error != nil {
+		cmd.Error = &report.Error{
+			Type:    "execution",
+			Message: result.Error.Error(),
+		}
+	}
+
+	fr.subCommands = append(fr.subCommands, cmd)
+
+	return result
+}
+
+// dispatchNestedStep runs one nested step through the handler for its kind.
+func (fr *FlowRunner) dispatchNestedStep(step flow.Step) *core.CommandResult {
+	var result *core.CommandResult
 	switch s := step.(type) {
 	case *flow.DefineVariablesStep:
 		result = fr.script.ExecuteDefineVariables(s)
@@ -1067,69 +1162,6 @@ func (fr *FlowRunner) executeNestedStep(step flow.Step) *core.CommandResult {
 		fr.script.ExpandStep(step)
 		result = fr.driver.Execute(step)
 	}
-
-	duration := time.Since(start).Milliseconds()
-
-	var nestedSubCommands []report.Command
-	if isCompoundStep {
-		nestedSubCommands = fr.subCommands
-		fr.subCommands = parentSubCommands
-	}
-
-	// Enrich sub-step errors with runFlow timeout context
-	if !result.Success && fr.runFlowTimeout != "" && fr.ctx.Err() != nil {
-		result = fr.enrichTimeoutError(result)
-	}
-
-	// Track nested step counts (compound steps like runFlow/repeat/retry don't count themselves)
-	if !isCompoundStep {
-		if result.Success {
-			fr.stepsPassed++
-		} else {
-			fr.stepsFailed++
-		}
-	}
-
-	// Report nested step progress
-	if fr.config.OnNestedStep != nil && fr.depth > 0 {
-		errMsg := ""
-		if !result.Success && result.Error != nil {
-			errMsg = result.Error.Error()
-		}
-		fr.config.OnNestedStep(fr.depth, step.Describe(), result.Success, duration, errMsg)
-	}
-
-	// Add to parent's sub-commands for report
-	status := report.StatusPassed
-	if !result.Success {
-		status = report.StatusFailed
-	}
-
-	now := time.Now()
-	cmd := report.Command{
-		ID:        fmt.Sprintf("sub-%d", len(fr.subCommands)),
-		Index:     len(fr.subCommands),
-		Type:      string(step.Type()),
-		Label:     step.Label(),
-		YAML:      step.Describe(),
-		Status:    status,
-		StartTime: &start,
-		EndTime:   &now,
-		Duration:  &duration,
-		// nil unless this is a compound step
-		SubCommands: nestedSubCommands,
-	}
-
-	// Add error info if failed
-	if !result.Success && result.Error != nil {
-		cmd.Error = &report.Error{
-			Type:    "execution",
-			Message: result.Error.Error(),
-		}
-	}
-
-	fr.subCommands = append(fr.subCommands, cmd)
-
 	return result
 }
 
