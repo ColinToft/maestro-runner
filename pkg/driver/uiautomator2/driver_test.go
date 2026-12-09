@@ -3191,7 +3191,7 @@ func TestSimpleSelectorWithIndex(t *testing.T) {
 		{"index 2 returns third", "2", 400},
 		{"index -1 returns last", "-1", 400},
 		{"index -2 returns second to last", "-2", 250},
-		{"index out of range defaults to first", "99", 100},
+		{"index out of range is an error", "99", -1},
 	}
 
 	for _, tt := range tests {
@@ -3211,6 +3211,12 @@ func TestSimpleSelectorWithIndex(t *testing.T) {
 				Index: tt.index,
 			}
 			_, info, err := driver.findElementByPageSourceOnce(sel)
+			if tt.expectedY < 0 {
+				if err == nil {
+					t.Fatalf("expected an error for index %s, got Y=%d", tt.index, info.Bounds.Y)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("expected success, got error: %v", err)
 			}
