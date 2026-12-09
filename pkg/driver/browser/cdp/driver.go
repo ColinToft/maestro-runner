@@ -17,6 +17,7 @@ import (
 	"github.com/devicelab-dev/maestro-runner/pkg/report"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/launcher"
+	"github.com/go-rod/rod/lib/launcher/flags"
 	"github.com/go-rod/rod/lib/proto"
 )
 
@@ -26,6 +27,7 @@ const (
 	optionalFindTimeoutMs      = 7000
 	defaultViewportW           = 1280
 	defaultViewportH           = 800
+	browserExitTimeout         = 10 * time.Second
 )
 
 // Config holds browser driver configuration.
@@ -43,6 +45,7 @@ type Config struct {
 type Driver struct {
 	browser  *rod.Browser
 	launcher *launcher.Launcher
+	ownedDir string // profile New created; removed once the browser exits
 	page     *rod.Page
 	config   Config
 
@@ -106,11 +109,17 @@ func New(cfg Config) (*Driver, error) {
 		Set("disable-background-timer-throttling").
 		Set("disable-component-update").
 		Set("password-store", "basic")
-	if cfg.UserDataDir != "" {
-		// Persistent profile: cookies / localStorage / extensions survive
-		// across runs. Caller is responsible for the directory's lifecycle.
-		l = l.Set("user-data-dir", cfg.UserDataDir)
+	// A caller's UserDataDir persists across runs and is the caller's to
+	// remove; without one, the driver owns a fresh profile for this browser.
+	profileDir, ownedDir := cfg.UserDataDir, ""
+	if profileDir == "" {
+		dir, err := os.MkdirTemp("", "maestro-cdp-profile-*")
+		if err != nil {
+			return nil, fmt.Errorf("failed to create browser profile: %w", err)
+		}
+		profileDir, ownedDir = dir, dir
 	}
+	l = l.Set(flags.UserDataDir, profileDir)
 	if chromeBin != "" {
 		l = l.Bin(chromeBin)
 	} else {
@@ -122,19 +131,17 @@ func New(cfg Config) (*Driver, error) {
 	}
 
 	// Write Chrome preferences to disable password manager and breach detection
-	if dataDir := l.Get("user-data-dir"); dataDir != "" {
-		writeChromePref(dataDir)
-	}
+	writeChromePref(profileDir)
 
 	controlURL, err := l.Launch()
 	if err != nil {
+		_ = os.RemoveAll(ownedDir)
 		return nil, fmt.Errorf("failed to launch browser: %w", err)
 	}
 	started := false
 	defer func() {
 		if !started {
-			l.Kill()
-			removeEphemeralProfile(l, cfg)
+			endBrowser(l, true, ownedDir)
 		}
 	}()
 
@@ -168,6 +175,7 @@ func New(cfg Config) (*Driver, error) {
 	d := &Driver{
 		browser:       browser,
 		launcher:      l,
+		ownedDir:      ownedDir,
 		page:          page,
 		config:        cfg,
 		findTimeoutMs: defaultFindTimeoutMs,
@@ -199,11 +207,34 @@ func New(cfg Config) (*Driver, error) {
 	return d, nil
 }
 
-// removeEphemeralProfile waits for the launched browser to exit, then removes
-// its profile unless the caller owns it (Config.UserDataDir).
-func removeEphemeralProfile(l *launcher.Launcher, cfg Config) {
-	if cfg.UserDataDir == "" {
+// endBrowser waits for a launched browser to exit, killing it at once when
+// kill is set or after browserExitTimeout, then removes ownedDir if set.
+func endBrowser(l *launcher.Launcher, kill bool, ownedDir string) {
+	// Cleanup blocks until exit, then removes the user-data-dir flag's
+	// directory; with the flag deleted it only waits, and removal stays ours.
+	l.Delete(flags.UserDataDir)
+	exited := make(chan struct{})
+	go func() {
 		l.Cleanup()
+		close(exited)
+	}()
+	if !kill {
+		select {
+		case <-exited:
+		case <-time.After(browserExitTimeout):
+			kill = true
+		}
+	}
+	if kill {
+		l.Kill()
+		select {
+		case <-exited:
+		case <-time.After(browserExitTimeout):
+			log.Printf("[browser] pid %d still running %v after kill", l.PID(), browserExitTimeout)
+		}
+	}
+	if ownedDir != "" {
+		_ = os.RemoveAll(ownedDir)
 	}
 }
 
@@ -353,10 +384,7 @@ func (d *Driver) Close() error {
 		close(d.stopCh)
 		if d.browser != nil {
 			d.closeErr = d.browser.Close()
-			if d.closeErr != nil {
-				d.launcher.Kill()
-			}
-			removeEphemeralProfile(d.launcher, d.config)
+			endBrowser(d.launcher, d.closeErr != nil, d.ownedDir)
 		}
 	})
 	return d.closeErr

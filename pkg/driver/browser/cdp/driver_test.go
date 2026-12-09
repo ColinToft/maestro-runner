@@ -15,7 +15,6 @@ import (
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 	"github.com/go-rod/rod/lib/input"
-	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
 )
 
@@ -4651,32 +4650,31 @@ func TestRunBrowserScriptMissingFile(t *testing.T) {
 	}
 }
 
-// An ephemeral profile lives only as long as its browser: closing the driver,
-// or failing partway through New, leaves nothing under rod's profile dir.
-func TestEphemeralProfileIsRemovedWithItsBrowser(t *testing.T) {
+// A profile New creates lives only as long as its browser: closing the
+// driver, or failing anywhere in New, leaves nothing in the temp dir.
+func TestOwnedProfileIsRemovedWithItsBrowser(t *testing.T) {
 	ts := newTestServer()
 	defer ts.Close()
 
 	cases := []struct {
 		name    string
-		url     string
+		cfg     Config
 		wantErr bool
 	}{
-		{"closed driver", ts.URL, false},
-		{"New failing after launch", "http://127.0.0.1:1", true},
+		{"closed driver", Config{Headless: true, URL: ts.URL}, false},
+		{"New failing after launch", Config{Headless: true, URL: "http://127.0.0.1:1"}, true},
+		{"launch failing", Config{Headless: true, ChromeBin: "/nonexistent/chrome"}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			prefix, err := os.MkdirTemp("", "rod-profiles-*")
+			tmp, err := os.MkdirTemp("", "cdp-profiles-*")
 			if err != nil {
 				t.Fatalf("mkdirtemp: %v", err)
 			}
-			defer func() { _ = os.RemoveAll(prefix) }()
-			saved := launcher.DefaultUserDataDirPrefix
-			launcher.DefaultUserDataDirPrefix = prefix
-			defer func() { launcher.DefaultUserDataDirPrefix = saved }()
+			defer func() { _ = os.RemoveAll(tmp) }()
+			t.Setenv("TMPDIR", tmp)
 
-			d, err := New(Config{Headless: true, URL: c.url})
+			d, err := New(c.cfg)
 			if (err != nil) != c.wantErr {
 				t.Fatalf("New error = %v, wantErr %v", err, c.wantErr)
 			}
@@ -4685,13 +4683,41 @@ func TestEphemeralProfileIsRemovedWithItsBrowser(t *testing.T) {
 					t.Fatalf("Close: %v", err)
 				}
 			}
-			left, err := os.ReadDir(prefix)
+			left, err := os.ReadDir(tmp)
 			if err != nil {
-				t.Fatalf("read profile dir: %v", err)
+				t.Fatalf("read temp dir: %v", err)
 			}
-			if len(left) != 0 {
-				t.Errorf("%d profile(s) left under %s", len(left), prefix)
+			for _, e := range left {
+				if strings.HasPrefix(e.Name(), "maestro-cdp-profile-") {
+					t.Errorf("profile %s left behind", e.Name())
+				}
 			}
 		})
+	}
+}
+
+// A caller's UserDataDir outlives the driver, and Close returns only once
+// the browser has exited and released it.
+func TestCallerProfileSurvivesClosedBrowser(t *testing.T) {
+	dir, err := os.MkdirTemp("", "maestro-user-data-dir-*")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	ts := newTestServer()
+	defer ts.Close()
+
+	d, err := New(Config{Headless: true, URL: ts.URL, UserDataDir: dir})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Default")); err != nil {
+		t.Errorf("caller profile not kept: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "SingletonLock")); !os.IsNotExist(err) {
+		t.Errorf("browser still holds the profile after Close (SingletonLock: %v)", err)
 	}
 }
