@@ -1,8 +1,8 @@
 package flow
 
 import (
-	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -939,8 +939,8 @@ func TestSelector_IsEmpty_NewFields(t *testing.T) {
 	}
 }
 
-// CheckUnsupportedFields names, in field order and once each, every set field
-// outside the readable set, relative selectors' fields included.
+// CheckUnsupportedFields names, in field order and once each, every field the
+// driver leaves unread, in sel and in each relative selector nested in it.
 func TestCheckUnsupportedFields(t *testing.T) {
 	readable := SelectorFieldSet("text", "id", "childOf", "below", "containsDescendants")
 	tests := []struct {
@@ -958,16 +958,68 @@ func TestCheckUnsupportedFields(t *testing.T) {
 		{"inside containsDescendants", Selector{ID: "row", ContainsDescendants: []*Selector{{ID: "a"}, {ID: "b", Focused: boolPtr(false)}}}, readable, []string{"focused"}},
 		{"set at two depths, named once", Selector{Checked: boolPtr(true), Below: &Selector{Checked: boolPtr(false)}}, readable, []string{"checked"}},
 		{"empty set reads nothing", Selector{Text: "Login", Index: "1"}, map[string]bool{}, []string{"text", "index"}},
-		{"AllSelectorFields reads everything", Selector{CSS: "#x", Traits: "button", Nth: 2}, AllSelectorFields(), nil},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CheckUnsupportedFields(&tt.selector, tt.readable)
+			got := CheckUnsupportedFields(&tt.selector, func(s Selector) []string { return FieldsOutside(s, tt.readable) })
 			if !reflect.DeepEqual(got, tt.unsupported) {
 				t.Errorf("CheckUnsupportedFields()=%v, want %v", got, tt.unsupported)
 			}
 		})
+	}
+}
+
+// Each nested selector is judged on its own fields, so a combination rule
+// applies at every depth.
+func TestCheckUnsupportedFieldsJudgesEachSelectorAlone(t *testing.T) {
+	cssBesideText := func(s Selector) []string {
+		if s.CSS != "" && s.Text != "" {
+			return []string{"text"}
+		}
+		return nil
+	}
+	cases := []struct {
+		name string
+		sel  Selector
+		want []string
+	}{
+		{"alone", Selector{CSS: ".a"}, nil},
+		{"combined", Selector{CSS: ".a", Text: "b"}, []string{"text"}},
+		{"split across depths", Selector{CSS: ".a", Below: &Selector{Text: "b"}}, nil},
+		{"combined when nested", Selector{ID: "a", Below: &Selector{CSS: ".b", Text: "c"}}, []string{"text"}},
+	}
+	for _, c := range cases {
+		if got := CheckUnsupportedFields(&c.sel, cssBesideText); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// SetFields names a selector's own set fields in field order; FirstSet picks
+// the earliest of an order that the selector sets.
+func TestSetFieldsAndFirstSet(t *testing.T) {
+	sel := Selector{Role: "button", Text: "Save", CSS: ".b", Below: &Selector{ID: "x"}}
+	if got, want := SetFields(sel), []string{"text", "css", "role", "below"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("SetFields = %v, want %v", got, want)
+	}
+	if got := SetFields(Selector{}); got != nil {
+		t.Errorf("SetFields(empty) = %v, want nil", got)
+	}
+	order := []string{"css", "role", "id", "text"}
+	for _, c := range []struct {
+		sel  Selector
+		want string
+	}{
+		{sel, "css"},
+		{Selector{Role: "button", Text: "Save"}, "role"},
+		{Selector{Text: "Save", ID: "a"}, "id"},
+		{Selector{Enabled: boolPtr(true)}, ""},
+		{Selector{}, ""},
+	} {
+		if got := FirstSet(c.sel, order); got != c.want {
+			t.Errorf("FirstSet(%s) = %q, want %q", c.sel.Describe(), got, c.want)
+		}
 	}
 }
 
@@ -1053,14 +1105,19 @@ func TestExtractSelectors(t *testing.T) {
 			expected: 1,
 		},
 		{
-			name:     "AssertConditionStep with visible",
-			step:     &AssertConditionStep{Condition: Condition{Visible: &Selector{Text: "OK"}}},
-			expected: 1,
+			name:     "AssertConditionStep: its condition is StepConditions'",
+			step:     &AssertConditionStep{Condition: Condition{Visible: &Selector{Text: "OK"}, NotVisible: &Selector{Text: "Error"}}},
+			expected: 0,
 		},
 		{
-			name:     "AssertConditionStep with both",
-			step:     &AssertConditionStep{Condition: Condition{Visible: &Selector{Text: "OK"}, NotVisible: &Selector{Text: "Error"}}},
-			expected: 2,
+			name:     "RepeatStep: its while is StepConditions'",
+			step:     &RepeatStep{While: Condition{Visible: &Selector{Text: "More"}, NotVisible: &Selector{Text: "End"}}},
+			expected: 0,
+		},
+		{
+			name:     "RepeatStep without while",
+			step:     &RepeatStep{Times: "3"},
+			expected: 0,
 		},
 		{
 			name:     "LaunchAppStep - no selector",
@@ -1109,13 +1166,47 @@ func TestUnsupportedFieldsError(t *testing.T) {
 		{"runFlow when on its platform", &RunFlowStep{When: &Condition{Platform: "iOS", Visible: &Selector{ID: "a", Checked: &yes}}}, true},
 	}
 	for _, c := range cases {
-		err := UnsupportedFieldsError(c.step, readable, onIOS)
+		err := UnsupportedFieldsError(c.step, func(s Selector) []string { return FieldsOutside(s, readable) }, onIOS)
 		if (err != nil) != c.refused {
 			t.Errorf("%s: refused = %v, want %v (%v)", c.name, err != nil, c.refused, err)
 		}
-		var refusal *UnreadableFieldsError
-		if err != nil && !errors.As(err, &refusal) {
-			t.Errorf("%s: error %T is not an *UnreadableFieldsError", c.name, err)
+		if err != nil && !strings.Contains(err.Error(), "cannot read") {
+			t.Errorf("%s: error %q does not say what it cannot read", c.name, err)
+		}
+	}
+}
+
+// An index may be non-zero unless it is empty or a literal zero; a variable may be anything.
+func TestIndexMayBeNonZero(t *testing.T) {
+	for index, want := range map[string]bool{"": false, "0": false, "00": false, "1": true, "-1": true, "${i}": true, "x": true} {
+		if got := (&Selector{Index: index}).IndexMayBeNonZero(); got != want {
+			t.Errorf("IndexMayBeNonZero(%q) = %v, want %v", index, got, want)
+		}
+	}
+}
+
+// The native relative resolvers apply one anchor, the first in their order,
+// and read states only when text, id or size picks the candidates.
+func TestRelativeResolverIgnores(t *testing.T) {
+	yes := true
+	a := &Selector{Text: "a"}
+	cases := []struct {
+		name string
+		sel  Selector
+		want []string
+	}{
+		{"not relative", Selector{Enabled: &yes, Text: "x"}, nil},
+		{"one anchor with text and a state", Selector{Text: "x", Enabled: &yes, Below: a}, nil},
+		{"one anchor with a size and a state", Selector{Width: 5, Checked: &yes, Below: a}, nil},
+		{"states beside an anchor alone", Selector{Enabled: &yes, Focused: &yes, Below: a}, []string{"enabled", "focused"}},
+		{"state beside containsDescendants alone", Selector{Selected: &yes, ContainsDescendants: []*Selector{a}}, []string{"selected"}},
+		{"below and above", Selector{Text: "x", Below: a, Above: a}, []string{"above"}},
+		{"childOf picked after rightOf", Selector{Text: "x", ChildOf: a, RightOf: a}, []string{"childOf"}},
+		{"containsDescendants is applied beside an anchor", Selector{Text: "x", InsideOf: a, ContainsDescendants: []*Selector{a}}, nil},
+	}
+	for _, c := range cases {
+		if got := RelativeResolverIgnores(c.sel); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: RelativeResolverIgnores = %v, want %v", c.name, got, c.want)
 		}
 	}
 }

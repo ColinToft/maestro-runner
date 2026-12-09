@@ -4,6 +4,7 @@ package uiautomator2
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -286,8 +287,46 @@ var readableFields = flow.SelectorFieldSet(
 	"containsChild", "containsDescendants", "insideOf",
 )
 
-// ReadableSelectorFields implements core.Driver.
-func (d *Driver) ReadableSelectorFields() map[string]bool { return readableFields }
+// alternativeFields are the fields the UiAutomator path tries one at a time, first hit wins.
+var alternativeFields = flow.SelectorFieldSet("id", "text", "css")
+
+// stateFields are the fields the class-name strategy for css never reads.
+var stateFields = flow.SelectorFieldSet("enabled", "selected", "checked", "focused")
+
+// sizeFields are the fields findElementForTap's text strategies never read.
+var sizeFields = flow.SelectorFieldSet("width", "height", "tolerance")
+
+// UnreadableFields implements core.Driver: fields outside readableFields; two
+// or more alternativeFields, or states beside css, where the UiAutomator path
+// may answer; size where a tap's text strategies may; css and checked where
+// the page source, which reads neither, may answer; and what
+// flow.RelativeResolverIgnores names.
+func (d *Driver) UnreadableFields(sel flow.Selector) []string {
+	set := flow.SetFields(sel)
+	var alternatives int
+	for _, name := range set {
+		if alternativeFields[name] {
+			alternatives++
+		}
+	}
+	native := !sel.HasRelativeSelector() && !sel.HasNonZeroIndex()
+	uiAutomator := native && sel.Width == 0 && sel.Height == 0
+	tapText := native && sel.Text != "" && sel.ID == ""
+	// Text falls back to the page source when UiAutomator finds nothing.
+	pageSource := !uiAutomator || sel.IndexMayBeNonZero() || sel.Text != ""
+	relative := flow.RelativeResolverIgnores(sel)
+	var unread []string
+	for _, name := range set {
+		if !readableFields[name] || slices.Contains(relative, name) ||
+			(uiAutomator && alternatives > 1 && alternativeFields[name]) ||
+			(uiAutomator && sel.CSS != "" && stateFields[name]) ||
+			(tapText && sizeFields[name]) ||
+			(pageSource && (name == "css" || name == "checked")) {
+			unread = append(unread, name)
+		}
+	}
+	return unread
+}
 
 // GetPlatformInfo returns device/platform information.
 func (d *Driver) GetPlatformInfo() *core.PlatformInfo {

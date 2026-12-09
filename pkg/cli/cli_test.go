@@ -33,7 +33,7 @@ func (m *mockDriver) GetPlatformInfo() *core.PlatformInfo   { return m.platformI
 func (m *mockDriver) SetFindTimeout(int)                    {}
 func (m *mockDriver) SetWaitForIdleTimeout(int) error       { return nil }
 func (m *mockDriver) SetContext(context.Context)             {}
-func (m *mockDriver) ReadableSelectorFields() map[string]bool { return flow.AllSelectorFields() }
+func (m *mockDriver) UnreadableFields(flow.Selector) []string { return nil }
 
 func TestResolveOutputDir_Default(t *testing.T) {
 	dir, err := resolveOutputDir("", false)

@@ -72,11 +72,11 @@ func (m *mockDriver) SetContext(ctx context.Context) {
 	// no-op for mock
 }
 
-func (m *mockDriver) ReadableSelectorFields() map[string]bool {
+func (m *mockDriver) UnreadableFields(sel flow.Selector) []string {
 	if m.readable == nil {
-		return flow.AllSelectorFields()
+		return nil
 	}
-	return m.readable
+	return flow.FieldsOutside(sel, m.readable)
 }
 
 func TestRunner_Run_AllPassed(t *testing.T) {

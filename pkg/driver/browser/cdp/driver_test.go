@@ -4627,11 +4627,3 @@ func TestRunBrowserScriptMissingFile(t *testing.T) {
 		t.Fatal("expected error for missing file")
 	}
 }
-
-// The browser finder reads index: as nth, so a web flow may use either (#67).
-func TestReadableSelectorFieldsIncludeIndexAndNth(t *testing.T) {
-	fields := (&Driver{}).ReadableSelectorFields()
-	if !fields["index"] || !fields["nth"] {
-		t.Errorf("ReadableSelectorFields() = %v, want index and nth", fields)
-	}
-}

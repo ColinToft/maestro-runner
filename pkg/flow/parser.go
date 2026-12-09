@@ -356,6 +356,8 @@ func decodeStep(stepType StepType, valueNode *yaml.Node, sourcePath string) (Ste
 		} else if err := valueNode.Decode(&s); err != nil {
 			return nil, wrapParseError(sourcePath, valueNode.Line, err)
 		}
+		// text: is the typed text; the inline selector shares the key but never matches on it.
+		s.Selector.Text = ""
 		s.StepType = stepType
 		return &s, nil
 

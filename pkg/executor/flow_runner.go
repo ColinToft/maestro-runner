@@ -2,7 +2,6 @@ package executor
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -159,34 +158,32 @@ func (fr *FlowRunner) Run() FlowResult {
 	// No-op for drivers that don't implement consoleLogReporter.
 	resetConsoleLogs(fr.driver)
 
+	// A step whose selector sets a field the driver would ignore fails the flow before any step runs.
+	hooks := append(append([]flow.Step{}, fr.flow.Config.OnFlowStart...), fr.flow.Config.OnFlowComplete...)
+	if err := fr.checkReadable(append(hooks, fr.flow.Steps...), fr.script.flowDir, map[string]bool{}); err != nil {
+		return fr.failBeforeSteps(flowStart, err.Error())
+	}
+
 	// Execute all steps
 	flowStatus := report.StatusPassed
 	var flowError string
+
+	// Execute onFlowComplete in defer (runs even on failure)
+	defer func() {
+		if len(fr.flow.Config.OnFlowComplete) > 0 {
+			for _, step := range fr.flow.Config.OnFlowComplete {
+				fr.executeNestedStep(step) // Ignore failures in cleanup
+			}
+		}
+	}()
 
 	// Execute onFlowStart hooks
 	if len(fr.flow.Config.OnFlowStart) > 0 {
 		for _, step := range fr.flow.Config.OnFlowStart {
 			result := fr.executeNestedStep(step)
-			if stopsParent(step, result) {
+			if !result.Success && !step.IsOptional() {
 				// onFlowStart failed - fail the flow
-				errMsg := fmt.Sprintf("onFlowStart failed: %v", result.Error)
-				fr.runOnFlowComplete()
-				fr.flowWriter.End(report.StatusFailed, errMsg)
-				if fr.config.OnFlowEnd != nil {
-					fr.config.OnFlowEnd(flowName, false, time.Since(flowStart).Milliseconds(), errMsg)
-				}
-				return FlowResult{
-					ID:           fr.detail.ID,
-					Name:         fr.detail.Name,
-					SourceFile:   fr.flow.SourcePath,
-					Status:       report.StatusFailed,
-					Duration:     time.Since(flowStart).Milliseconds(),
-					Error:        errMsg,
-					StepsTotal:   fr.stepsPassed + fr.stepsFailed + fr.stepsSkipped,
-					StepsPassed:  fr.stepsPassed,
-					StepsFailed:  fr.stepsFailed,
-					StepsSkipped: fr.stepsSkipped,
-				}
+				return fr.failBeforeSteps(flowStart, fmt.Sprintf("onFlowStart failed: %v", result.Error))
 			}
 		}
 	}
@@ -200,8 +197,9 @@ func (fr *FlowRunner) Run() FlowResult {
 			break
 		}
 
-		// Execute step
-		stepStatus, stepError, stepDuration, result := fr.executeStep(i, step)
+		// Execute a copy with variables expanded
+		step = fr.script.ExpandStep(step)
+		stepStatus, stepError, stepDuration := fr.executeStep(i, step)
 
 		// Notify step complete
 		if fr.config.OnStepComplete != nil {
@@ -228,7 +226,8 @@ func (fr *FlowRunner) Run() FlowResult {
 
 		// Handle step result
 		if stepStatus == report.StatusFailed {
-			if !stopsParent(step, result) {
+			if step.IsOptional() {
+				// Optional step failure doesn't fail flow
 				continue
 			}
 			// Required step failed - skip remaining and fail flow
@@ -246,12 +245,6 @@ func (fr *FlowRunner) Run() FlowResult {
 			flowError = stepError
 			break
 		}
-	}
-
-	// onFlowComplete runs even after a failure.
-	if msg := fr.runOnFlowComplete(); msg != "" && flowStatus != report.StatusFailed {
-		flowStatus = report.StatusFailed
-		flowError = msg
 	}
 
 	// Pull console / page error entries from the driver (web only).
@@ -309,8 +302,8 @@ func (fr *FlowRunner) Run() FlowResult {
 }
 
 // executeStep executes a single step and updates the report.
-// Returns status, error message, duration in milliseconds, and the result.
-func (fr *FlowRunner) executeStep(idx int, step flow.Step) (report.Status, string, int64, *core.CommandResult) {
+// Returns status, error message, and duration in milliseconds.
+func (fr *FlowRunner) executeStep(idx int, step flow.Step) (report.Status, string, int64) {
 	stepStart := time.Now()
 
 	logger.Debug("Executing step %d: %s", idx, step.Describe())
@@ -328,14 +321,8 @@ func (fr *FlowRunner) executeStep(idx int, step flow.Step) (report.Status, strin
 		artifacts = fr.captureArtifacts(idx, "before")
 	}
 
-	// Expand variables in step before execution
-	fr.script.ExpandStep(step)
-
 	// Execute step - route to appropriate handler
-	result := fr.refuseUnreadableFields(step)
-	if result == nil {
-		result = fr.dispatchStep(idx, step, &artifacts)
-	}
+	result := fr.dispatch(step, screenshotSink{index: idx, artifacts: &artifacts})
 
 	stepDuration := time.Since(stepStart).Milliseconds()
 
@@ -398,11 +385,17 @@ func (fr *FlowRunner) executeStep(idx int, step flow.Step) (report.Status, strin
 		fr.flowWriter.CommandEnd(idx, status, element, errorInfo, artifacts)
 	}
 
-	return status, errorMsg, stepDuration, result
+	return status, errorMsg, stepDuration
 }
 
-// dispatchStep runs one top-level step through the handler for its kind.
-func (fr *FlowRunner) dispatchStep(idx int, step flow.Step, artifacts *report.CommandArtifacts) *core.CommandResult {
+// screenshotSink is where a takeScreenshot step files its image; artifacts is nil for a nested step.
+type screenshotSink struct {
+	index     int
+	artifacts *report.CommandArtifacts
+}
+
+// dispatch runs one step, at any depth, through the handler for its kind.
+func (fr *FlowRunner) dispatch(step flow.Step, sink screenshotSink) *core.CommandResult {
 	var result *core.CommandResult
 	switch s := step.(type) {
 	// JS/Scripting steps - handled by ScriptEngine
@@ -417,8 +410,7 @@ func (fr *FlowRunner) dispatchStep(idx int, step flow.Step, artifacts *report.Co
 	case *flow.AssertConditionStep:
 		result = fr.script.ExecuteAssertCondition(fr.ctx, s, fr.driver)
 
-	// Flow control steps - handled by FlowRunner
-	// Clear sub-commands before compound step execution
+	// Flow control steps start a fresh sub-command list for their children.
 	case *flow.RepeatStep:
 		fr.subCommands = nil
 		result = fr.executeRepeat(s)
@@ -430,7 +422,7 @@ func (fr *FlowRunner) dispatchStep(idx int, step flow.Step, artifacts *report.Co
 		result = fr.executeRunFlow(s)
 
 	// App lifecycle steps - inject flow's appId/url if not specified.
-	// ExpandStep above runs BEFORE the config copy, so any ${VAR} in the
+	// The caller's ExpandStep runs BEFORE the config copy, so any ${VAR} in the
 	// flow's top-level `appId:` would otherwise leak through unexpanded.
 	// Re-expand after the copy so CLI -e variables substitute correctly.
 	case *flow.LaunchAppStep:
@@ -469,7 +461,6 @@ func (fr *FlowRunner) dispatchStep(idx int, step flow.Step, artifacts *report.Co
 
 	// RunBrowserScript - execute JS file in browser, store output variable
 	case *flow.RunBrowserScriptStep:
-		fr.script.ExpandStep(step)
 		result = fr.driver.Execute(step)
 		if result.Success && s.Output != "" {
 			if val, ok := result.Data.(string); ok {
@@ -479,7 +470,6 @@ func (fr *FlowRunner) dispatchStep(idx int, step flow.Step, artifacts *report.Co
 
 	// EvalWebViewScript - execute JS in mobile WebView, store output variable
 	case *flow.EvalWebViewScriptStep:
-		fr.script.ExpandStep(step)
 		result = fr.driver.Execute(step)
 		if result.Success && s.Output != "" {
 			if val, ok := result.Data.(string); ok {
@@ -489,7 +479,6 @@ func (fr *FlowRunner) dispatchStep(idx int, step flow.Step, artifacts *report.Co
 
 	// RunWebViewScript - execute JS file in mobile WebView, store output variable
 	case *flow.RunWebViewScriptStep:
-		fr.script.ExpandStep(step)
 		result = fr.driver.Execute(step)
 		if result.Success && s.Output != "" {
 			if val, ok := result.Data.(string); ok {
@@ -526,7 +515,6 @@ func (fr *FlowRunner) dispatchStep(idx int, step flow.Step, artifacts *report.Co
 
 	// CopyTextFrom - delegate to driver and sync copied text to script engine
 	case *flow.CopyTextFromStep:
-		fr.script.ExpandStep(step) // Expand variables in selector
 		result = fr.driver.Execute(step)
 		if result.Success && result.Data != nil {
 			if text, ok := result.Data.(string); ok {
@@ -539,11 +527,13 @@ func (fr *FlowRunner) dispatchStep(idx int, step flow.Step, artifacts *report.Co
 		result = fr.driver.Execute(step)
 		if result.Success {
 			if data, ok := result.Data.([]byte); ok && len(data) > 0 {
-				path, saveErr := fr.flowWriter.SaveNamedScreenshot(idx, s.Path, data)
+				path, saveErr := fr.flowWriter.SaveNamedScreenshot(sink.index, s.Path, data)
 				if saveErr != nil {
 					logger.Warn("Failed to save screenshot: %v", saveErr)
 				} else {
-					artifacts.ScreenshotAfter = path
+					if sink.artifacts != nil {
+						sink.artifacts.ScreenshotAfter = path
+					}
 					result.Message = fmt.Sprintf("Screenshot saved: %s", filepath.Base(path))
 				}
 			}
@@ -576,40 +566,102 @@ func (fr *FlowRunner) dispatchStep(idx int, step flow.Step, artifacts *report.Co
 	return result
 }
 
-// refuseUnreadableFields fails a step whose selectors, a when: or while:
-// condition's included, set a field the driver cannot read, before anything
-// runs it: such a step would otherwise check less than it states. A condition
-// its platform: key rules out is never read, so it is not refused. Nil when
-// the step may run.
-func (fr *FlowRunner) refuseUnreadableFields(step flow.Step) *core.CommandResult {
-	ruledOut := func(c flow.Condition) bool { return conditionRuledOut(c, fr.driver) }
-	if err := flow.UnsupportedFieldsError(step, fr.driver.ReadableSelectorFields(), ruledOut); err != nil {
-		return &core.CommandResult{Success: false, Error: err, Message: err.Error()}
+// failBeforeSteps ends the flow as failed before its main steps run.
+func (fr *FlowRunner) failBeforeSteps(flowStart time.Time, errMsg string) FlowResult {
+	fr.flowWriter.End(report.StatusFailed, errMsg)
+	if fr.config.OnFlowEnd != nil {
+		fr.config.OnFlowEnd(fr.detail.Name, false, time.Since(flowStart).Milliseconds(), errMsg)
+	}
+	return FlowResult{
+		ID:           fr.detail.ID,
+		Name:         fr.detail.Name,
+		SourceFile:   fr.flow.SourcePath,
+		Status:       report.StatusFailed,
+		Duration:     time.Since(flowStart).Milliseconds(),
+		Error:        errMsg,
+		StepsTotal:   fr.stepsPassed + fr.stepsFailed + fr.stepsSkipped,
+		StepsPassed:  fr.stepsPassed,
+		StepsFailed:  fr.stepsFailed,
+		StepsSkipped: fr.stepsSkipped,
+	}
+}
+
+// checkReadable returns the first refusal among every step that can run from
+// steps, whose files it loads where the path has no variable; one whose path
+// does is walked when loadFlowFile loads it. Selectors are judged as written:
+// a ${VAR} field counts as set.
+func (fr *FlowRunner) checkReadable(steps []flow.Step, dir string, walked map[string]bool) error {
+	// A platform: that is a variable may match, so it rules nothing out.
+	ruledOut := func(c flow.Condition) bool { return !hasVariable(c.Platform) && conditionRuledOut(c, fr.driver) }
+	file := func(path string) error {
+		if hasVariable(path) {
+			return nil
+		}
+		path = resolveFlowPath(dir, path)
+		if walked[path] {
+			return nil
+		}
+		walked[path] = true
+		subFlow, err := flow.ParseFile(path)
+		if err != nil {
+			return nil // A file that does not parse runs no step; loading it reports the error.
+		}
+		return fr.checkReadable(subFlow.Steps, filepath.Dir(subFlow.SourcePath), walked)
+	}
+	branch := func(steps []flow.Step, path string) error {
+		if len(steps) > 0 {
+			return fr.checkReadable(steps, dir, walked)
+		}
+		if path != "" {
+			return file(path)
+		}
+		return nil
+	}
+	for _, step := range steps {
+		if err := flow.UnsupportedFieldsError(step, fr.driver.UnreadableFields, ruledOut); err != nil {
+			return err
+		}
+		var err error
+		switch s := step.(type) {
+		case *flow.RepeatStep:
+			if !ruledOut(s.While) {
+				err = fr.checkReadable(s.Steps, dir, walked)
+			}
+		case *flow.RetryStep:
+			err = branch(s.Steps, s.File)
+		case *flow.RunFlowStep:
+			if s.When == nil || !ruledOut(*s.When) {
+				err = branch(s.Steps, s.File)
+			}
+			if err == nil && s.When != nil {
+				err = branch(s.ElseSteps, s.ElseFile)
+			}
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// refused reports whether a result is a refusal of unreadable fields.
-func refused(result *core.CommandResult) bool {
-	var e *flow.UnreadableFieldsError
-	return errors.As(result.Error, &e)
-}
+// hasVariable reports whether s names a variable, which only expansion resolves.
+func hasVariable(s string) bool { return strings.Contains(s, "$") }
 
-// stopsParent reports whether a step's result stops the steps around it: a
-// failure does unless the step is optional, and a refusal always does.
-func stopsParent(step flow.Step, result *core.CommandResult) bool {
-	return !result.Success && (!step.IsOptional() || refused(result))
-}
-
-// runOnFlowComplete runs the cleanup hooks, whose failures are ignored, except
-// a refusal, which stops them and is returned as the flow's error.
-func (fr *FlowRunner) runOnFlowComplete() string {
-	for _, step := range fr.flow.Config.OnFlowComplete {
-		if result := fr.executeNestedStep(step); refused(result) {
-			return fmt.Sprintf("onFlowComplete failed: %v", result.Error)
+// loadFlowFile parses a runFlow or retry file and checks it as Run checks the flow, before any of its steps run.
+func (fr *FlowRunner) loadFlowFile(path, what string) (*flow.Flow, *core.CommandResult) {
+	filePath := fr.script.ResolvePath(path)
+	subFlow, err := flow.ParseFile(filePath)
+	if err != nil {
+		return nil, &core.CommandResult{
+			Success: false,
+			Error:   err,
+			Message: fmt.Sprintf("Failed to parse %s: %s", what, filePath),
 		}
 	}
-	return ""
+	if err := fr.checkReadable(subFlow.Steps, filepath.Dir(subFlow.SourcePath), map[string]bool{}); err != nil {
+		return nil, &core.CommandResult{Success: false, Error: err, Message: err.Error()}
+	}
+	return subFlow, nil
 }
 
 // executeRepeat handles repeat step execution.
@@ -645,7 +697,7 @@ func (fr *FlowRunner) executeRepeat(step *flow.RepeatStep) *core.CommandResult {
 		// Execute nested steps
 		for _, nestedStep := range step.Steps {
 			result := fr.executeNestedStep(nestedStep)
-			if stopsParent(nestedStep, result) {
+			if !result.Success && !nestedStep.IsOptional() {
 				return result
 			}
 		}
@@ -672,14 +724,9 @@ func (fr *FlowRunner) executeRetry(step *flow.RetryStep) *core.CommandResult {
 
 	// If file is specified, load and execute that flow
 	if step.File != "" && len(step.Steps) == 0 {
-		filePath := fr.script.ResolvePath(step.File)
-		subFlow, err := flow.ParseFile(filePath)
-		if err != nil {
-			return &core.CommandResult{
-				Success: false,
-				Error:   err,
-				Message: fmt.Sprintf("Failed to parse flow file: %s", filePath),
-			}
+		subFlow, failed := fr.loadFlowFile(step.File, "flow file")
+		if failed != nil {
+			return failed
 		}
 		return fr.executeSubFlowWithRetry(*subFlow, maxRetries)
 	}
@@ -698,7 +745,7 @@ func (fr *FlowRunner) executeRetry(step *flow.RetryStep) *core.CommandResult {
 		success := true
 		for _, nestedStep := range step.Steps {
 			result := fr.executeNestedStep(nestedStep)
-			if stopsParent(nestedStep, result) {
+			if !result.Success && !nestedStep.IsOptional() {
 				lastErr = result.Error
 				success = false
 				break
@@ -785,7 +832,7 @@ func (fr *FlowRunner) executeRunFlow(step *flow.RunFlowStep) *core.CommandResult
 			}
 			lastStep = nestedStep.Describe()
 			result := fr.executeNestedStep(nestedStep)
-			if stopsParent(nestedStep, result) {
+			if !result.Success && !nestedStep.IsOptional() {
 				return fr.wrapRunFlowTimeout(result, step, lastStep, timeoutLimit)
 			}
 		}
@@ -804,14 +851,9 @@ func (fr *FlowRunner) executeRunFlow(step *flow.RunFlowStep) *core.CommandResult
 		}
 	}
 
-	filePath := fr.script.ResolvePath(step.File)
-	subFlow, err := flow.ParseFile(filePath)
-	if err != nil {
-		return &core.CommandResult{
-			Success: false,
-			Error:   err,
-			Message: fmt.Sprintf("Failed to parse flow file: %s", filePath),
-		}
+	subFlow, failed := fr.loadFlowFile(step.File, "flow file")
+	if failed != nil {
+		return failed
 	}
 
 	result := fr.executeSubFlow(*subFlow)
@@ -871,7 +913,7 @@ func (fr *FlowRunner) executeRunFlowElse(step *flow.RunFlowStep) *core.CommandRe
 			}
 			lastStep = nestedStep.Describe()
 			result := fr.executeNestedStep(nestedStep)
-			if stopsParent(nestedStep, result) {
+			if !result.Success && !nestedStep.IsOptional() {
 				return fr.wrapRunFlowTimeout(result, step, lastStep, timeoutLimit)
 			}
 		}
@@ -889,14 +931,9 @@ func (fr *FlowRunner) executeRunFlowElse(step *flow.RunFlowStep) *core.CommandRe
 		}
 	}
 
-	filePath := fr.script.ResolvePath(step.ElseFile)
-	subFlow, err := flow.ParseFile(filePath)
-	if err != nil {
-		return &core.CommandResult{
-			Success: false,
-			Error:   err,
-			Message: fmt.Sprintf("Failed to parse else flow file: %s", filePath),
-		}
+	subFlow, failed := fr.loadFlowFile(step.ElseFile, "else flow file")
+	if failed != nil {
+		return failed
 	}
 
 	result := fr.executeSubFlow(*subFlow)
@@ -973,11 +1010,8 @@ func (fr *FlowRunner) executeNestedStep(step flow.Step) *core.CommandResult {
 		fr.subCommands = nil
 	}
 
-	// Expanded first, as at top level, so the refusal reads what will run.
-	fr.script.ExpandStep(step)
-	if result = fr.refuseUnreadableFields(step); result == nil {
-		result = fr.dispatchNestedStep(step)
-	}
+	step = fr.script.ExpandStep(step)
+	result = fr.dispatch(step, screenshotSink{index: len(fr.subCommands)})
 
 	duration := time.Since(start).Milliseconds()
 
@@ -1044,134 +1078,6 @@ func (fr *FlowRunner) executeNestedStep(step flow.Step) *core.CommandResult {
 	return result
 }
 
-// dispatchNestedStep runs one nested step through the handler for its kind.
-func (fr *FlowRunner) dispatchNestedStep(step flow.Step) *core.CommandResult {
-	var result *core.CommandResult
-	switch s := step.(type) {
-	case *flow.DefineVariablesStep:
-		result = fr.script.ExecuteDefineVariables(s)
-	case *flow.RunScriptStep:
-		result = fr.script.ExecuteRunScript(s)
-	case *flow.EvalScriptStep:
-		result = fr.script.ExecuteEvalScript(s)
-	case *flow.AssertTrueStep:
-		result = fr.script.ExecuteAssertTrue(s)
-	case *flow.AssertConditionStep:
-		result = fr.script.ExecuteAssertCondition(fr.ctx, s, fr.driver)
-	case *flow.RepeatStep:
-		result = fr.executeRepeat(s)
-	case *flow.RetryStep:
-		result = fr.executeRetry(s)
-	case *flow.RunFlowStep:
-		result = fr.executeRunFlow(s)
-
-	// App lifecycle steps - inject flow's appId if not specified.
-	// Mirrors executeStep so hooks (onFlowStart/onFlowComplete) and other nested
-	// invocations resolve the default appId the same way as top-level steps.
-	case *flow.LaunchAppStep:
-		if s.AppID == "" {
-			s.AppID = fr.flow.Config.EffectiveAppID()
-		}
-		s.AppID = fr.script.ExpandVariables(s.AppID)
-		result = fr.driver.Execute(step)
-	case *flow.StopAppStep:
-		if s.AppID == "" {
-			s.AppID = fr.flow.Config.EffectiveAppID()
-		}
-		s.AppID = fr.script.ExpandVariables(s.AppID)
-		result = fr.driver.Execute(step)
-	case *flow.KillAppStep:
-		if s.AppID == "" {
-			s.AppID = fr.flow.Config.EffectiveAppID()
-		}
-		s.AppID = fr.script.ExpandVariables(s.AppID)
-		result = fr.driver.Execute(step)
-	case *flow.ClearStateStep:
-		if s.AppID == "" {
-			s.AppID = fr.flow.Config.EffectiveAppID()
-		}
-		s.AppID = fr.script.ExpandVariables(s.AppID)
-		result = fr.driver.Execute(step)
-	case *flow.TakeScreenshotStep:
-		result = fr.driver.Execute(step)
-		if result.Success {
-			if data, ok := result.Data.([]byte); ok && len(data) > 0 {
-				subIdx := len(fr.subCommands)
-				path, saveErr := fr.flowWriter.SaveNamedScreenshot(subIdx, s.Path, data)
-				if saveErr != nil {
-					logger.Warn("Failed to save nested screenshot: %v", saveErr)
-				} else {
-					result.Message = fmt.Sprintf("Screenshot saved: %s", filepath.Base(path))
-				}
-			}
-		}
-	case *flow.EvalBrowserScriptStep:
-		result = fr.driver.Execute(step)
-		if result.Success && s.Output != "" {
-			if val, ok := result.Data.(string); ok {
-				fr.script.SetVariable(s.Output, val)
-			}
-		}
-	case *flow.RunBrowserScriptStep:
-		result = fr.driver.Execute(step)
-		if result.Success && s.Output != "" {
-			if val, ok := result.Data.(string); ok {
-				fr.script.SetVariable(s.Output, val)
-			}
-		}
-	case *flow.EvalWebViewScriptStep:
-		result = fr.driver.Execute(step)
-		if result.Success && s.Output != "" {
-			if val, ok := result.Data.(string); ok {
-				fr.script.SetVariable(s.Output, val)
-			}
-		}
-	case *flow.RunWebViewScriptStep:
-		result = fr.driver.Execute(step)
-		if result.Success && s.Output != "" {
-			if val, ok := result.Data.(string); ok {
-				fr.script.SetVariable(s.Output, val)
-			}
-		}
-	case *flow.GetConsoleLogsStep:
-		result = fr.driver.Execute(step)
-		if result.Success && s.Output != "" {
-			if val, ok := result.Data.(string); ok {
-				fr.script.SetVariable(s.Output, val)
-			}
-		}
-	case *flow.GetCookiesStep:
-		result = fr.driver.Execute(step)
-		if result.Success && s.Output != "" {
-			if val, ok := result.Data.(string); ok {
-				fr.script.SetVariable(s.Output, val)
-			}
-		}
-	case *flow.WaitForRequestStep:
-		result = fr.driver.Execute(step)
-		if result.Success && s.Output != "" {
-			if val, ok := result.Data.(string); ok {
-				fr.script.SetVariable(s.Output, val)
-			}
-		}
-	case *flow.CopyTextFromStep:
-		result = fr.driver.Execute(step)
-		// Sync copied text to script engine
-		if result.Success && result.Data != nil {
-			if text, ok := result.Data.(string); ok {
-				fr.script.SetCopiedText(text)
-			}
-		}
-	case *flow.TapOnStep, *flow.DoubleTapOnStep, *flow.LongPressOnStep:
-		opts, _ := extractTapOptions(step)
-		result = fr.executeTapWithOptions(step, opts)
-
-	default:
-		result = fr.driver.Execute(step)
-	}
-	return result
-}
-
 // executeSubFlow executes a sub-flow without separate report tracking.
 func (fr *FlowRunner) executeSubFlow(subFlow flow.Flow) *core.CommandResult {
 	// Save current flow dir
@@ -1221,7 +1127,7 @@ func (fr *FlowRunner) executeSubFlow(subFlow flow.Flow) *core.CommandResult {
 		}
 
 		result := fr.executeNestedStep(step)
-		if stopsParent(step, result) {
+		if !result.Success && !step.IsOptional() {
 			return result
 		}
 	}

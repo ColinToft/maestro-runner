@@ -136,8 +136,8 @@ func (c *Client) Connect(capabilities map[string]interface{}) error {
 		}
 	}
 
-	// Selector matching is per platform, so an unknown one fails the session.
-	if c.platform != "ios" && c.platform != "android" {
+	// Selector matching is per platform, so one with no readable fields fails the session.
+	if _, ok := readableFields[c.platform]; !ok {
 		platform := c.platform
 		_ = c.Disconnect()
 		return fmt.Errorf("appium session platformName %q is neither iOS nor Android", platform)

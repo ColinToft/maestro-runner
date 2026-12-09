@@ -7,6 +7,7 @@ package devicelab
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -520,18 +521,43 @@ func (d *Driver) GetState() *core.StateSnapshot {
 	return state
 }
 
-// readableFields are the selector fields devicelab matches: the native ones,
-// and the web ones its WebView path reads (browserSelectorTypeValue).
+// readableFields are the fields the page source reads on a selector with no main field; it reads checked as selected.
 var readableFields = flow.SelectorFieldSet(
-	"text", "id", "css", "width", "height", "tolerance",
-	"enabled", "selected", "checked", "focused", "index",
+	"width", "height", "tolerance", "enabled", "selected", "focused", "index",
 	"childOf", "below", "above", "leftOf", "rightOf",
 	"containsChild", "containsDescendants", "insideOf",
-	"testId", "name", "placeholder", "href", "alt", "title", "role", "textRegex", "textContains",
 )
 
-// ReadableSelectorFields implements core.Driver.
-func (d *Driver) ReadableSelectorFields() map[string]bool { return readableFields }
+// webMainFields are the fields the WebView finder picks one of, in its order.
+var webMainFields = []string{
+	"css", "testId", "name", "placeholder", "href", "alt", "title", "role", "id", "text", "textContains", "textRegex",
+}
+
+// UnreadableFields implements core.Driver: beside a main field every other
+// field is unread, since findWebOnce, which reads only the main field it
+// picks, may answer any such selector (a relative one natively only through
+// inputText's re-find); without one, fields outside readableFields and what
+// flow.RelativeResolverIgnores names.
+func (d *Driver) UnreadableFields(sel flow.Selector) []string {
+	main := flow.FirstSet(sel, webMainFields)
+	if main == "" {
+		relative := flow.RelativeResolverIgnores(sel)
+		var unread []string
+		for _, name := range flow.SetFields(sel) {
+			if !readableFields[name] || slices.Contains(relative, name) {
+				unread = append(unread, name)
+			}
+		}
+		return unread
+	}
+	var unread []string
+	for _, name := range flow.SetFields(sel) {
+		if name != main {
+			unread = append(unread, name)
+		}
+	}
+	return unread
+}
 
 // GetPlatformInfo returns device/platform information.
 func (d *Driver) GetPlatformInfo() *core.PlatformInfo {

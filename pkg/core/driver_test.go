@@ -326,7 +326,7 @@ func (s *stubDriver) GetPlatformInfo() *PlatformInfo        { return nil }
 func (s *stubDriver) SetFindTimeout(ms int)                 {}
 func (s *stubDriver) SetWaitForIdleTimeout(ms int) error    { return nil }
 func (s *stubDriver) SetContext(ctx context.Context)        {}
-func (s *stubDriver) ReadableSelectorFields() map[string]bool { return nil }
+func (s *stubDriver) UnreadableFields(flow.Selector) []string { return nil }
 
 // wrappingDriver wraps another driver and implements Inner().
 type wrappingDriver struct {
@@ -341,7 +341,7 @@ func (w *wrappingDriver) GetPlatformInfo() *PlatformInfo        { return nil }
 func (w *wrappingDriver) SetFindTimeout(ms int)                 {}
 func (w *wrappingDriver) SetWaitForIdleTimeout(ms int) error    { return nil }
 func (w *wrappingDriver) SetContext(ctx context.Context)        {}
-func (w *wrappingDriver) ReadableSelectorFields() map[string]bool { return nil }
+func (w *wrappingDriver) UnreadableFields(flow.Selector) []string { return nil }
 func (w *wrappingDriver) Inner() Driver                         { return w.inner }
 
 func TestUnwrap_NoWrapper(t *testing.T) {

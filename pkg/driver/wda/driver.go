@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -426,8 +427,23 @@ var readableFields = flow.SelectorFieldSet(
 	"containsChild", "containsDescendants", "insideOf",
 )
 
-// ReadableSelectorFields implements core.Driver.
-func (d *Driver) ReadableSelectorFields() map[string]bool { return readableFields }
+// sizeFields are the fields WDA's id and text queries never read.
+var sizeFields = flow.SelectorFieldSet("width", "height", "tolerance")
+
+// UnreadableFields implements core.Driver: fields outside readableFields;
+// size beside id or text where WDA's queries may answer (no relative selector,
+// no non-zero index); and what flow.RelativeResolverIgnores names.
+func (d *Driver) UnreadableFields(sel flow.Selector) []string {
+	queries := !sel.HasRelativeSelector() && !sel.HasNonZeroIndex() && (sel.ID != "" || sel.Text != "")
+	relative := flow.RelativeResolverIgnores(sel)
+	var unread []string
+	for _, name := range flow.SetFields(sel) {
+		if !readableFields[name] || (queries && sizeFields[name]) || slices.Contains(relative, name) {
+			unread = append(unread, name)
+		}
+	}
+	return unread
+}
 
 // GetPlatformInfo returns device/platform information.
 func (d *Driver) GetPlatformInfo() *core.PlatformInfo {

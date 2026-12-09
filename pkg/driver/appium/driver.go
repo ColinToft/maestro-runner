@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -234,13 +235,32 @@ var readableFields = map[string]map[string]bool{
 	),
 }
 
-// ReadableSelectorFields implements core.Driver.
-func (d *Driver) ReadableSelectorFields() map[string]bool {
+// sizeFields are the fields the native id and text finds never read.
+var sizeFields = flow.SelectorFieldSet("width", "height", "tolerance")
+
+// UnreadableFields implements core.Driver: fields outside the platform's set;
+// where findElementForTap's text find may answer, everything beside text but
+// index; where findElementDirect's native finds may answer, text and size
+// beside id, since id is tried first and alone; and what
+// flow.RelativeResolverIgnores names.
+func (d *Driver) UnreadableFields(sel flow.Selector) []string {
 	fields, ok := readableFields[d.platform]
 	if !ok {
 		panic(fmt.Sprintf("appium: no selector fields for platform %q", d.platform))
 	}
-	return fields
+	native := !sel.HasRelativeSelector() && !sel.HasNonZeroIndex()
+	tapText := native && sel.Text != ""
+	direct := native && sel.Enabled == nil && sel.Selected == nil && sel.Checked == nil && sel.Focused == nil
+	relative := flow.RelativeResolverIgnores(sel)
+	var unread []string
+	for _, name := range flow.SetFields(sel) {
+		if !fields[name] || slices.Contains(relative, name) ||
+			(tapText && name != "text" && name != "index") ||
+			(direct && sel.ID != "" && (name == "text" || sizeFields[name])) {
+			unread = append(unread, name)
+		}
+	}
+	return unread
 }
 
 // GetPlatformInfo implements core.Driver.
