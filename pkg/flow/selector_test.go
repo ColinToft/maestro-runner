@@ -1063,6 +1063,16 @@ func TestExtractSelectors(t *testing.T) {
 			expected: 2,
 		},
 		{
+			name:     "RepeatStep with both in while",
+			step:     &RepeatStep{While: Condition{Visible: &Selector{Text: "More"}, NotVisible: &Selector{Text: "End"}}},
+			expected: 2,
+		},
+		{
+			name:     "RepeatStep without while",
+			step:     &RepeatStep{Times: "3"},
+			expected: 0,
+		},
+		{
 			name:     "LaunchAppStep - no selector",
 			step:     &LaunchAppStep{},
 			expected: 0,

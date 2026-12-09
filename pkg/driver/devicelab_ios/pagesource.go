@@ -36,9 +36,6 @@ func matchesSelector(n *SnapshotNode, sel flow.Selector) bool {
 	if sel.Selected != nil && n.Selected != *sel.Selected {
 		return false
 	}
-	if sel.Focused != nil && n.Focused != *sel.Focused {
-		return false
-	}
 
 	// Text matches against label, value, or placeholder. Empty selector
 	// text means "no text constraint".

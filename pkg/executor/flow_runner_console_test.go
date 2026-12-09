@@ -1,9 +1,13 @@
 package executor
 
 import (
+	"context"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/devicelab-dev/maestro-runner/pkg/core"
+	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 	"github.com/devicelab-dev/maestro-runner/pkg/report"
 )
 
@@ -135,5 +139,82 @@ func TestJSErrorSummary_EmptyAndNoErrors(t *testing.T) {
 	}
 	if got := jsErrorSummary(logsNoErrors); got != "" {
 		t.Errorf("expected empty when no errors present, got %q", got)
+	}
+}
+
+// orderRecordingDriver records when the runner reads the console.
+type orderRecordingDriver struct {
+	mockDriver
+	events *[]string
+	logs   []report.ConsoleLog
+}
+
+func (d *orderRecordingDriver) ConsoleLogReport() []report.ConsoleLog {
+	*d.events = append(*d.events, "console")
+	return d.logs
+}
+
+func (d *orderRecordingDriver) ClearConsoleLogReport() { d.logs = nil }
+
+// The console is read, and failOnConsoleError judged, before onFlowComplete
+// runs; a refusal in onFlowComplete then fails a flow that has not failed.
+func TestOnFlowCompleteRunsAfterTheConsoleIsRead(t *testing.T) {
+	yes := true
+	jsError := report.ConsoleLog{Level: "error", Message: "boom"}
+	cases := []struct {
+		name          string
+		mainLogsError bool
+		cleanupRefuse bool
+		wantStatus    report.Status
+		wantError     string
+	}{
+		{"cleanup's console error is not read", false, false, report.StatusPassed, ""},
+		{"console error wins over a later refusal", true, true, report.StatusFailed, "failOnConsoleError"},
+		{"refusal fails a clean flow", false, true, report.StatusFailed, "onFlowComplete failed"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var events []string
+			main := &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}}
+			cleanup := flow.Step(&flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}})
+			if c.cleanupRefuse {
+				cleanup = &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: flow.Selector{ID: "a", Checked: &yes}}
+			}
+			driver := &orderRecordingDriver{events: &events}
+			driver.readable = flow.SelectorFieldSet("id")
+			driver.executeFunc = func(step flow.Step) *core.CommandResult {
+				switch step {
+				case main:
+					events = append(events, "main")
+					if c.mainLogsError {
+						driver.logs = append(driver.logs, jsError)
+					}
+				default:
+					events = append(events, "cleanup")
+					driver.logs = append(driver.logs, jsError)
+				}
+				return &core.CommandResult{Success: true}
+			}
+			runner := New(driver, RunnerConfig{OutputDir: t.TempDir(), Artifacts: ArtifactNever, Device: report.Device{ID: "test", Platform: "web"}})
+			result, err := runner.Run(context.Background(), []flow.Flow{{
+				SourcePath: "f.yaml",
+				Config:     flow.Config{Name: c.name, FailOnConsoleError: true, OnFlowComplete: []flow.Step{cleanup}},
+				Steps:      []flow.Step{main},
+			}})
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			want := []string{"main", "console", "cleanup"}
+			if c.cleanupRefuse {
+				want = []string{"main", "console"}
+			}
+			if !reflect.DeepEqual(events, want) {
+				t.Errorf("events = %v, want %v", events, want)
+			}
+			fr := result.FlowResults[0]
+			if fr.Status != c.wantStatus || !strings.HasPrefix(fr.Error, c.wantError) {
+				t.Errorf("flow = %v %q, want %v %q...", fr.Status, fr.Error, c.wantStatus, c.wantError)
+			}
+		})
 	}
 }

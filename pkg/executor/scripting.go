@@ -363,7 +363,7 @@ func (se *ScriptEngine) ExecuteAssertTrue(step *flow.AssertTrueStep) *core.Comma
 
 // ExecuteAssertCondition handles assertCondition step.
 func (se *ScriptEngine) ExecuteAssertCondition(ctx context.Context, step *flow.AssertConditionStep, driver core.Driver) *core.CommandResult {
-	cond := step.Condition
+	cond := se.expandCondition(step.Condition)
 
 	// Skip on wrong platform (not a failure)
 	if conditionRuledOut(cond, driver) {
@@ -438,6 +438,8 @@ func conditionRuledOut(cond flow.Condition, driver core.Driver) bool {
 
 // CheckCondition evaluates a flow.Condition and returns true if met.
 func (se *ScriptEngine) CheckCondition(ctx context.Context, cond flow.Condition, driver core.Driver) bool {
+	cond = se.expandCondition(cond)
+
 	// Check platform (first — no device call needed)
 	if conditionRuledOut(cond, driver) {
 		return false
@@ -542,9 +544,15 @@ func (se *ScriptEngine) ParseInt(s string, defaultVal int) int {
 // Note: This modifies the step in place. For steps used in loops,
 // the parser creates fresh instances each iteration.
 func (se *ScriptEngine) ExpandStep(step flow.Step) {
-	// flow.ExtractSelectors is the one list of a step's selectors.
+	// A condition's selectors are expanded each time it is evaluated, not here.
+	inCondition := map[*flow.Selector]bool{}
+	for _, c := range flow.StepConditions(step) {
+		inCondition[c.Visible], inCondition[c.NotVisible] = true, true
+	}
 	for _, sel := range flow.ExtractSelectors(step) {
-		*sel = *se.expandSelector(sel)
+		if !inCondition[sel] {
+			*sel = *se.expandSelector(sel)
+		}
 	}
 	switch s := step.(type) {
 	case *flow.InputTextStep:
@@ -596,6 +604,13 @@ func (se *ScriptEngine) ExpandStep(step flow.Step) {
 	}
 }
 
+// expandCondition returns a copy of cond whose selectors read the variables as they are now.
+func (se *ScriptEngine) expandCondition(cond flow.Condition) flow.Condition {
+	cond.Visible = se.expandSelector(cond.Visible)
+	cond.NotVisible = se.expandSelector(cond.NotVisible)
+	return cond
+}
+
 // expandSelector expands variables in selector fields and returns a copy.
 func (se *ScriptEngine) expandSelector(sel *flow.Selector) *flow.Selector {
 	if sel == nil {
@@ -620,6 +635,7 @@ func (se *ScriptEngine) expandSelector(sel *flow.Selector) *flow.Selector {
 	expanded.LeftOf = se.expandSelector(sel.LeftOf)
 	expanded.RightOf = se.expandSelector(sel.RightOf)
 	expanded.ContainsChild = se.expandSelector(sel.ContainsChild)
+	expanded.InsideOf = se.expandSelector(sel.InsideOf)
 	if len(sel.ContainsDescendants) > 0 {
 		expanded.ContainsDescendants = make([]*flow.Selector, len(sel.ContainsDescendants))
 		for i, child := range sel.ContainsDescendants {

@@ -833,7 +833,7 @@ func simpleSelectorKeyValue(sel flow.Selector) (key, value string, ok bool) {
 	if sel.CSS != "" || sel.Width != 0 || sel.Height != 0 {
 		return "", "", false
 	}
-	if sel.Enabled != nil || sel.Selected != nil || sel.Focused != nil {
+	if sel.Enabled != nil || sel.Selected != nil {
 		return "", "", false
 	}
 	if sel.ID != "" && sel.Text == "" {

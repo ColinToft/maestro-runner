@@ -107,9 +107,9 @@ func (d *Driver) GetState() *core.StateSnapshot {
 }
 
 // readableFields are the selector fields matchesSelector reads from the
-// runner's snapshot; it resolves no relative selectors.
+// runner's snapshot: no relative selectors, and no focused (hasFocus is tvOS-only).
 var readableFields = flow.SelectorFieldSet(
-	"text", "id", "width", "height", "tolerance", "enabled", "selected", "focused", "index",
+	"text", "id", "width", "height", "tolerance", "enabled", "selected", "index",
 )
 
 // ReadableSelectorFields implements core.Driver.

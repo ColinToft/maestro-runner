@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
@@ -38,6 +39,8 @@ func TestRunnerRefusesFieldsTheDriverCannotRead(t *testing.T) {
 	elseRun.ElseSteps = []flow.Step{unread(), back()}
 	optionalRun := runFlow(nil, unread(), back())
 	optionalRun.Optional = true
+	optionalRetry := &flow.RetryStep{BaseStep: flow.BaseStep{StepType: flow.StepRetry, Optional: true}, MaxRetries: "1", Steps: []flow.Step{unread(), back()}}
+	optionalRepeat := &flow.RepeatStep{BaseStep: flow.BaseStep{StepType: flow.StepRepeat, Optional: true}, Times: "1", Steps: []flow.Step{unread(), back()}}
 
 	cases := []struct {
 		name       string
@@ -66,6 +69,8 @@ func TestRunnerRefusesFieldsTheDriverCannotRead(t *testing.T) {
 		{"assertCondition on its platform", []flow.Step{assertCond(checkedOn("ios"))}, nil, nil, true},
 		{"optional: true", []flow.Step{optional(unread()), back()}, nil, nil, true},
 		{"inside an optional runFlow", []flow.Step{optionalRun, back()}, nil, nil, true},
+		{"inside an optional retry", []flow.Step{optionalRetry, back()}, nil, nil, true},
+		{"inside an optional repeat", []flow.Step{optionalRepeat, back()}, nil, nil, true},
 		{"else branch", []flow.Step{elseRun, back()}, nil, nil, true},
 		{"onFlowStart, optional", []flow.Step{back()}, []flow.Step{optional(unread())}, nil, true},
 		{"onFlowComplete", []flow.Step{back()}, nil, []flow.Step{unread(), back()}, true},
@@ -133,5 +138,42 @@ func TestRefusalNamesTheField(t *testing.T) {
 	got := fr.refuseUnreadableFields(&flow.TapOnStep{Selector: flow.Selector{ID: "a", Focused: &yes}})
 	if got == nil || !strings.Contains(got.Error.Error(), "focused") {
 		t.Fatalf("refusal = %+v, want one naming focused", got)
+	}
+}
+
+// A refusal reworded by a runFlow timeout is still a refusal, so an optional
+// runFlow does not forgive it.
+func TestRefusalSurvivesRunFlowTimeoutRewording(t *testing.T) {
+	yes := true
+	slow := &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}}
+	unread := &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: flow.Selector{ID: "a", Checked: &yes}}
+	// repeat checks the deadline only between iterations, so the refusal meets an expired one.
+	run := &flow.RunFlowStep{
+		BaseStep: flow.BaseStep{StepType: flow.StepRunFlow, Optional: true, TimeoutMs: 20},
+		Steps: []flow.Step{&flow.RepeatStep{
+			BaseStep: flow.BaseStep{StepType: flow.StepRepeat},
+			Times:    "1",
+			Steps:    []flow.Step{slow, unread},
+		}},
+	}
+	driver := &mockDriver{
+		readable: flow.SelectorFieldSet("id"),
+		executeFunc: func(step flow.Step) *core.CommandResult {
+			if step == slow {
+				time.Sleep(60 * time.Millisecond)
+			}
+			return &core.CommandResult{Success: true}
+		},
+	}
+	runner := New(driver, RunnerConfig{OutputDir: t.TempDir(), Artifacts: ArtifactNever, Device: report.Device{ID: "test", Platform: "ios"}})
+	result, err := runner.Run(context.Background(), []flow.Flow{{SourcePath: "f.yaml", Config: flow.Config{Name: "timeout"}, Steps: []flow.Step{run}}})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result.Status != report.StatusFailed {
+		t.Fatalf("Status = %v, want failed", result.Status)
+	}
+	if msg := result.FlowResults[0].Error; !strings.Contains(msg, "timed out") {
+		t.Errorf("flow error = %q, want the runFlow timeout wording", msg)
 	}
 }

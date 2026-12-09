@@ -427,7 +427,7 @@ func (e *UnreadableFieldsError) Error() string {
 // are not refused. Nil when the step may run.
 func UnsupportedFieldsError(step Step, readable map[string]bool, ruledOut func(Condition) bool) error {
 	skip := map[*Selector]bool{}
-	for _, c := range stepConditions(step) {
+	for _, c := range StepConditions(step) {
 		if ruledOut(*c) {
 			skip[c.Visible], skip[c.NotVisible] = true, true
 		}
@@ -443,8 +443,8 @@ func UnsupportedFieldsError(step Step, readable map[string]bool, ruledOut func(C
 	return nil
 }
 
-// stepConditions returns the conditions a step carries.
-func stepConditions(step Step) []*Condition {
+// StepConditions returns the conditions a step carries.
+func StepConditions(step Step) []*Condition {
 	switch s := step.(type) {
 	case *AssertConditionStep:
 		return []*Condition{&s.Condition}

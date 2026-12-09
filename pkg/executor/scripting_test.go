@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
@@ -1121,18 +1122,73 @@ func TestScriptEngine_ExpandStep_EverySelectorInTheList(t *testing.T) {
 
 	upload := &flow.UploadFileStep{Selector: flow.Selector{ID: "${X}"}}
 	shot := &flow.TakeScreenshotStep{CropOn: &flow.Selector{ID: "${X}"}}
-	cond := &flow.AssertConditionStep{Condition: flow.Condition{Visible: &flow.Selector{ID: "${X}"}}}
-	for _, step := range []flow.Step{upload, shot, cond} {
+	for _, step := range []flow.Step{upload, shot} {
 		se.ExpandStep(step)
 	}
 
 	for name, got := range map[string]string{
-		"uploadFile":      upload.Selector.ID,
-		"takeScreenshot":  shot.CropOn.ID,
-		"assertCondition": cond.Condition.Visible.ID,
+		"uploadFile":     upload.Selector.ID,
+		"takeScreenshot": shot.CropOn.ID,
 	} {
 		if got != "row-a" {
 			t.Errorf("%s ID = %q, want %q", name, got, "row-a")
+		}
+	}
+}
+
+// A condition's selectors read the variables as they are at each evaluation:
+// ExpandStep leaves them as written, and every evaluation expands a copy.
+func TestConditionSelectorsExpandAtEachEvaluation(t *testing.T) {
+	se := NewScriptEngine()
+	defer se.Close()
+	written := func() *flow.Condition {
+		return &flow.Condition{Visible: &flow.Selector{ID: "${X}", Below: &flow.Selector{Text: "${X}"}}, NotVisible: &flow.Selector{ID: "${X}"}}
+	}
+	when, while, asserted := written(), written(), written()
+	steps := []flow.Step{
+		&flow.RunFlowStep{When: when},
+		&flow.RepeatStep{While: *while},
+		&flow.AssertConditionStep{Condition: *asserted},
+	}
+	se.SetVariable("X", "one")
+	for _, step := range steps {
+		se.ExpandStep(step)
+		for _, c := range flow.StepConditions(step) {
+			if c.Visible.ID != "${X}" || c.Visible.Below.Text != "${X}" || c.NotVisible.ID != "${X}" {
+				t.Errorf("%s: ExpandStep changed its condition to %+v", step.Type(), c)
+			}
+		}
+	}
+
+	var seen []string
+	driver := &mockDriver{executeFunc: func(step flow.Step) *core.CommandResult {
+		for _, sel := range flow.ExtractSelectors(step) {
+			seen = append(seen, sel.ID)
+			if sel.Below != nil {
+				seen = append(seen, sel.Below.Text)
+			}
+		}
+		return &core.CommandResult{Success: true}
+	}}
+	for _, value := range []string{"one", "two"} {
+		se.SetVariable("X", value)
+		for _, step := range steps {
+			seen = nil
+			var c flow.Condition
+			switch s := step.(type) {
+			case *flow.AssertConditionStep:
+				se.ExecuteAssertCondition(context.Background(), s, driver)
+				c = s.Condition
+			default:
+				c = *flow.StepConditions(step)[0]
+				se.CheckCondition(context.Background(), c, driver)
+			}
+			if want := []string{value, value, value}; !reflect.DeepEqual(seen, want) {
+				t.Errorf("%s with X=%s: driver read %v", step.Type(), value, seen)
+			}
+			if c.Visible.ID != "${X}" {
+				t.Errorf("%s: evaluation changed its condition to %+v", step.Type(), c)
+			}
 		}
 	}
 }
@@ -2134,12 +2190,6 @@ func TestScriptEngine_ExpandStep_RunFlowStep(t *testing.T) {
 
 	if step.File != "auth.yaml" {
 		t.Errorf("File = %q, want %q", step.File, "auth.yaml")
-	}
-	if step.When.Visible.ID != "profile_button" {
-		t.Errorf("When.Visible.ID = %q, want %q", step.When.Visible.ID, "profile_button")
-	}
-	if step.When.NotVisible.Text != "Welcome" {
-		t.Errorf("When.NotVisible.Text = %q, want %q", step.When.NotVisible.Text, "Welcome")
 	}
 	if step.When.Script != "profile_button !== undefined" {
 		t.Errorf("When.Script = %q, want %q", step.When.Script, "profile_button !== undefined")
