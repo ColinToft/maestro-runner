@@ -235,28 +235,18 @@ var readableFields = map[string]map[string]bool{
 	),
 }
 
-// sizeFields are the fields the native id and text finds never read.
-var sizeFields = flow.SelectorFieldSet("width", "height", "tolerance")
-
-// UnreadableFields implements core.Driver: fields outside the platform's set;
-// where findElementForTap's text find may answer, everything beside text but
-// index; where findElementDirect's native finds may answer, text and size
-// beside id, since id is tried first and alone; and what
-// flow.RelativeResolverIgnores names.
+// UnreadableFields implements core.Driver: fields outside the platform's set,
+// and what flow.RelativeResolverIgnores names; a native find answers only a
+// selector that sets nothing but its one field.
 func (d *Driver) UnreadableFields(sel flow.Selector) []string {
 	fields, ok := readableFields[d.platform]
 	if !ok {
 		panic(fmt.Sprintf("appium: no selector fields for platform %q", d.platform))
 	}
-	native := !sel.HasRelativeSelector() && !sel.HasNonZeroIndex()
-	tapText := native && sel.Text != ""
-	direct := native && sel.Enabled == nil && sel.Selected == nil && sel.Checked == nil && sel.Focused == nil
 	relative := flow.RelativeResolverIgnores(sel)
 	var unread []string
 	for _, name := range flow.SetFields(sel) {
-		if !fields[name] || slices.Contains(relative, name) ||
-			(tapText && name != "text" && name != "index") ||
-			(direct && sel.ID != "" && (name == "text" || sizeFields[name])) {
+		if !fields[name] || slices.Contains(relative, name) {
 			unread = append(unread, name)
 		}
 	}
@@ -370,13 +360,8 @@ func (d *Driver) findElement(sel flow.Selector, timeout time.Duration) (*core.El
 // findElementDirect finds element using Appium's native strategies.
 // Uses UiAutomator selectors for Android (fast) instead of page source parsing (slow).
 func (d *Driver) findElementDirect(sel flow.Selector) (*core.ElementInfo, error) {
-	// If selector has state filters, use page source (UiAutomator doesn't support these)
-	if sel.Enabled != nil || sel.Selected != nil || sel.Focused != nil || sel.Checked != nil {
-		return d.findElementByPageSource(sel)
-	}
-
 	// Try ID first
-	if sel.ID != "" {
+	if sel.ID != "" && setsOnly(sel, "id") {
 		if d.platform == "ios" {
 			if looksLikeRegex(sel.ID) {
 				// Use predicate string with MATCHES for regex patterns
@@ -409,7 +394,7 @@ func (d *Driver) findElementDirect(sel flow.Selector) (*core.ElementInfo, error)
 	}
 
 	// Try text using native platform strategies (fast)
-	if sel.Text != "" {
+	if sel.Text != "" && setsOnly(sel, "text") {
 		if d.platform == "ios" {
 			// iOS: use -ios predicate string (check label, name, and value to match page source behavior)
 			escaped := escapeIOSPredicateString(sel.Text)
@@ -467,6 +452,11 @@ func (d *Driver) findElementDirect(sel flow.Selector) (*core.ElementInfo, error)
 
 	// Fallback to page source parsing for complex selectors
 	return d.findElementByPageSource(sel)
+}
+
+// setsOnly reports whether sel sets no field but field, the one a native lookup checks.
+func setsOnly(sel flow.Selector, field string) bool {
+	return slices.Equal(flow.SetFields(sel), []string{field})
 }
 
 // escapeUIAutomatorString escapes only double quotes for UiAutomator string.
@@ -573,14 +563,14 @@ func (d *Driver) findElementForTap(sel flow.Selector, timeout time.Duration) (*c
 		var info *core.ElementInfo
 		var err error
 
-		if sel.Text != "" && d.platform == "ios" {
+		if sel.Text != "" && setsOnly(sel, "text") && d.platform == "ios" {
 			// iOS: exact match first, then page source with clickable prioritization
 			info, err = d.findElementForTapIOS(sel)
-		} else if sel.Text != "" && d.platform != "ios" {
+		} else if sel.Text != "" && setsOnly(sel, "text") && d.platform != "ios" {
 			// Android: clickable-first approach via UiAutomator
 			info, err = d.findElementForTapDirect(sel)
 		} else {
-			// ID-based selectors: standard approach
+			// Every other selector: standard approach
 			info, err = d.findElementDirect(sel)
 		}
 
