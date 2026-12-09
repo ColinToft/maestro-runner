@@ -17,15 +17,17 @@ import (
 	"github.com/devicelab-dev/maestro-runner/pkg/report"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/launcher"
+	"github.com/go-rod/rod/lib/launcher/flags"
 	"github.com/go-rod/rod/lib/proto"
 )
 
 const (
-	defaultFindTimeoutMs        = 17000
-	defaultActionableTimeoutMs  = 2000 // brief window to wait for the actionable gate to pass post-find
-	optionalFindTimeoutMs = 7000
-	defaultViewportW      = 1280
-	defaultViewportH      = 800
+	defaultFindTimeoutMs       = 17000
+	defaultActionableTimeoutMs = 2000 // brief window to wait for the actionable gate to pass post-find
+	optionalFindTimeoutMs      = 7000
+	defaultViewportW           = 1280
+	defaultViewportH           = 800
+	browserExitTimeout         = 10 * time.Second
 )
 
 // Config holds browser driver configuration.
@@ -41,9 +43,11 @@ type Config struct {
 
 // Driver implements core.Driver for desktop browser testing using Rod + CDP.
 type Driver struct {
-	browser *rod.Browser
-	page    *rod.Page
-	config  Config
+	browser  *rod.Browser
+	launcher *launcher.Launcher
+	ownedDir string // profile New created; removed once the browser exits
+	page     *rod.Page
+	config   Config
 
 	findTimeoutMs int
 	clipboard     string
@@ -105,11 +109,17 @@ func New(cfg Config) (*Driver, error) {
 		Set("disable-background-timer-throttling").
 		Set("disable-component-update").
 		Set("password-store", "basic")
-	if cfg.UserDataDir != "" {
-		// Persistent profile: cookies / localStorage / extensions survive
-		// across runs. Caller is responsible for the directory's lifecycle.
-		l = l.Set("user-data-dir", cfg.UserDataDir)
+	// A caller's UserDataDir persists across runs and is the caller's to
+	// remove; without one, the driver owns a fresh profile for this browser.
+	profileDir, ownedDir := cfg.UserDataDir, ""
+	if profileDir == "" {
+		dir, err := os.MkdirTemp("", "maestro-cdp-profile-*")
+		if err != nil {
+			return nil, fmt.Errorf("failed to create browser profile: %w", err)
+		}
+		profileDir, ownedDir = dir, dir
 	}
+	l = l.Set(flags.UserDataDir, profileDir)
 	if chromeBin != "" {
 		l = l.Bin(chromeBin)
 	} else {
@@ -121,14 +131,19 @@ func New(cfg Config) (*Driver, error) {
 	}
 
 	// Write Chrome preferences to disable password manager and breach detection
-	if dataDir := l.Get("user-data-dir"); dataDir != "" {
-		writeChromePref(dataDir)
-	}
+	writeChromePref(profileDir)
 
 	controlURL, err := l.Launch()
 	if err != nil {
+		_ = os.RemoveAll(ownedDir)
 		return nil, fmt.Errorf("failed to launch browser: %w", err)
 	}
+	started := false
+	defer func() {
+		if !started {
+			endBrowser(l, true, ownedDir)
+		}
+	}()
 
 	// Connect with NoDefaultDevice so we control the viewport
 	browser := rod.New().ControlURL(controlURL).NoDefaultDevice()
@@ -159,6 +174,8 @@ func New(cfg Config) (*Driver, error) {
 
 	d := &Driver{
 		browser:       browser,
+		launcher:      l,
+		ownedDir:      ownedDir,
 		page:          page,
 		config:        cfg,
 		findTimeoutMs: defaultFindTimeoutMs,
@@ -186,7 +203,39 @@ func New(cfg Config) (*Driver, error) {
 		d.network.waitForIdle(5*time.Second, 500*time.Millisecond)
 	}
 
+	started = true
 	return d, nil
+}
+
+// endBrowser waits for a launched browser to exit, killing it at once when
+// kill is set or after browserExitTimeout, then removes ownedDir if set.
+func endBrowser(l *launcher.Launcher, kill bool, ownedDir string) {
+	// Cleanup blocks until exit, then removes the user-data-dir flag's
+	// directory; with the flag deleted it only waits, and removal stays ours.
+	l.Delete(flags.UserDataDir)
+	exited := make(chan struct{})
+	go func() {
+		l.Cleanup()
+		close(exited)
+	}()
+	if !kill {
+		select {
+		case <-exited:
+		case <-time.After(browserExitTimeout):
+			kill = true
+		}
+	}
+	if kill {
+		l.Kill()
+		select {
+		case <-exited:
+		case <-time.After(browserExitTimeout):
+			log.Printf("[browser] pid %d still running %v after kill", l.PID(), browserExitTimeout)
+		}
+	}
+	if ownedDir != "" {
+		_ = os.RemoveAll(ownedDir)
+	}
 }
 
 // startDialogHandler starts a background goroutine to capture and auto-dismiss dialog events.
@@ -335,6 +384,7 @@ func (d *Driver) Close() error {
 		close(d.stopCh)
 		if d.browser != nil {
 			d.closeErr = d.browser.Close()
+			endBrowser(d.launcher, d.closeErr != nil, d.ownedDir)
 		}
 	})
 	return d.closeErr
