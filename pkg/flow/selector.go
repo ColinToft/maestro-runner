@@ -403,25 +403,14 @@ func OnlyFields(sel Selector, fields ...string) bool {
 func CheckUnsupportedFields(sel *Selector, unreadable func(Selector) []string) []string {
 	var unsupported []string
 	seen := map[string]bool{}
-	var walk func(*Selector)
-	walk = func(s *Selector) {
-		if s == nil {
-			return
-		}
+	walkSelectors(sel, func(s *Selector) {
 		for _, name := range unreadable(*s) {
 			if !seen[name] {
 				seen[name] = true
 				unsupported = append(unsupported, name)
 			}
 		}
-		for _, r := range []*Selector{s.ChildOf, s.Below, s.Above, s.LeftOf, s.RightOf, s.ContainsChild, s.InsideOf} {
-			walk(r)
-		}
-		for _, r := range s.ContainsDescendants {
-			walk(r)
-		}
-	}
-	walk(sel)
+	})
 	return unsupported
 }
 

@@ -57,10 +57,6 @@ func (d *Driver) crossOriginHint() string {
 	return fmt.Sprintf(" (skipped %d cross-origin %s — full OOPIF support not implemented yet)", n, plural)
 }
 
-// errNotFound reports that no element matches the whole selector; any other
-// find error means the page could not be read.
-var errNotFound = errors.New("no element matches")
-
 // search offers candidate elements for a selector; finding none is not an error.
 type search func() (rod.Elements, error)
 
@@ -71,6 +67,10 @@ type search func() (rod.Elements, error)
 // every field and state, the nth match answers, exact matches before
 // substring ones.
 func (d *Driver) findElementOnce(sel flow.Selector) (*rod.Element, *core.ElementInfo, error) {
+	want, err := sel.EffectiveNth()
+	if err != nil {
+		return nil, nil, err
+	}
 	searches, err := d.searches(sel)
 	if err != nil {
 		return nil, nil, err
@@ -87,20 +87,16 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*rod.Element, *core.Element
 		if len(matches) == 0 {
 			continue
 		}
-		want, err := sel.EffectiveNth()
-		if err != nil {
-			return nil, nil, err
-		}
 		nth := want
 		if nth < 0 {
 			nth += len(matches)
 		}
 		if nth < 0 || nth >= len(matches) {
-			return nil, nil, fmt.Errorf("%w at nth=%d: only %d match", errNotFound, want, len(matches))
+			return nil, nil, fmt.Errorf("%w at nth=%d: only %d match", flow.ErrNoMatch, want, len(matches))
 		}
 		return matches[nth], d.elementInfo(matches[nth]), nil
 	}
-	return nil, nil, errNotFound
+	return nil, nil, flow.ErrNoMatch
 }
 
 // domFields are sel's fields the DOM search reads, keyed as __maestro.findByFields reads them.
@@ -248,9 +244,10 @@ func textTier(node *proto.AccessibilityAXNode, content string, sel flow.Selector
 	return worst, nil
 }
 
-// stringTier is the one rule for a text value: 0 if the accessible name or the
-// trimmed text content equals want, 1 if either contains it, -1 otherwise.
+// stringTier is the one rule for a text value, case-insensitive as the in-page finders are: 0 if
+// the accessible name or the trimmed text content equals want, 1 if either contains it, -1 otherwise.
 func stringTier(want, name, content string) int {
+	want, name, content = strings.ToLower(want), strings.ToLower(name), strings.ToLower(content)
 	switch {
 	case name == want || strings.TrimSpace(content) == want:
 		return 0

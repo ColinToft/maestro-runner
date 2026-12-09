@@ -1021,7 +1021,7 @@ func (d *Driver) waitUntilNotVisible(sel flow.Selector, timeoutMs int) *core.Com
 	deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
 	for time.Now().Before(deadline) {
 		_, info, err := d.findElementOnce(sel)
-		if err != nil && !errors.Is(err, errNotFound) {
+		if err != nil && !errors.Is(err, flow.ErrNoMatch) {
 			return errorResult(err, fmt.Sprintf("Could not check whether %s is visible", desc))
 		}
 		if err != nil || !info.Visible {

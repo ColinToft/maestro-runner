@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -276,16 +277,40 @@ func (d *Driver) handleAssertVisible(s *flow.AssertVisibleStep) *core.CommandRes
 }
 
 func (d *Driver) handleAssertNotVisible(s *flow.AssertNotVisibleStep) *core.CommandResult {
-	nodes, err := d.snapshotMatching(s.Selector)
+	gone, err := d.goneOnce(s.Selector)
 	if err != nil {
 		return core.ErrorResult(err, "assertNotVisible: "+err.Error())
 	}
-	for i := range nodes {
-		if isDisplayed(&nodes[i]) {
-			return core.ErrorResult(fmt.Errorf("element unexpectedly visible"), "element visible")
-		}
+	if !gone {
+		return core.ErrorResult(fmt.Errorf("element unexpectedly visible"), "element visible")
 	}
 	return core.SuccessResult("not visible", nil)
+}
+
+// goneOnce reports whether one snapshot shows sel's element absent: flow.ErrNoMatch, or a picked node not displayed.
+func (d *Driver) goneOnce(sel flow.Selector) (bool, error) {
+	nodes, err := d.snapshotMatching(sel)
+	if err != nil {
+		return false, err
+	}
+	node, err := flow.SelectByIndex(nodesToPtrs(nodes), sel.Index, firstDisplayed)
+	if errors.Is(err, flow.ErrNoMatch) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !isDisplayed(node), nil
+}
+
+// firstDisplayed picks an unindexed selector's first displayed match, else its first match.
+func firstDisplayed(c []*SnapshotNode) *SnapshotNode {
+	for _, n := range c {
+		if isDisplayed(n) {
+			return n
+		}
+	}
+	return c[0]
 }
 
 // handleTakeScreenshot uses simctl io booted screenshot for a host-side
@@ -794,18 +819,11 @@ func (d *Driver) handleWaitUntil(s *flow.WaitUntilStep) *core.CommandResult {
 			}
 		}
 		if s.NotVisible != nil {
-			nodes, err := d.snapshotMatching(*s.NotVisible)
+			gone, err := d.goneOnce(*s.NotVisible)
 			if err != nil {
-				return core.ErrorResult(err, "snapshot failed")
+				return core.ErrorResult(err, "waitUntil notVisible: "+err.Error())
 			}
-			anyVisible := false
-			for i := range nodes {
-				if isDisplayed(&nodes[i]) {
-					anyVisible = true
-					break
-				}
-			}
-			if !anyVisible {
+			if gone {
 				return core.SuccessResult("not visible", nil)
 			}
 		}
@@ -967,6 +985,9 @@ func (d *Driver) findElement(sel flow.Selector, optional bool, stepTimeoutMs int
 			if err == nil {
 				return node, nil
 			}
+			if !errors.Is(err, flow.ErrNoMatch) {
+				return nil, err
+			}
 			pickErr = err
 		}
 
@@ -987,7 +1008,7 @@ func (d *Driver) findElement(sel flow.Selector, optional bool, stepTimeoutMs int
 			if pickErr != nil {
 				return nil, fmt.Errorf("element not found: %s: %w", describeSelector(sel), pickErr)
 			}
-			return nil, fmt.Errorf("element not found: %s", describeSelector(sel))
+			return nil, fmt.Errorf("element not found: %s: %w", describeSelector(sel), flow.ErrNoMatch)
 		}
 		// No explicit sleep — strategies 1 and 2 each do real HTTP round-trips
 		// (~100-200ms snapshot + ~50ms query) which paces the loop naturally.
@@ -1039,7 +1060,7 @@ func (d *Driver) fetchSnapshot() ([]SnapshotNode, error) {
 		return nil, err
 	}
 	if data == nil {
-		return nil, nil
+		return nil, fmt.Errorf("snapshot answered no data")
 	}
 	d.snapshotCache = data.Nodes
 	d.snapshotCacheTime = time.Now()

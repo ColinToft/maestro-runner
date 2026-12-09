@@ -3,11 +3,14 @@ package maestro
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
+	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 	"github.com/devicelab-dev/maestro-runner/pkg/uiautomator2"
 )
 
@@ -24,6 +27,16 @@ func NewAdapter(client *Client) *Adapter {
 
 // --- Element finding ---
 
+// findErr wraps flow.ErrNoMatch when the agent answered that no element
+// matched; it says so only in its message, "Element not found ...".
+func findErr(err error) error {
+	var p *ErrorPayload
+	if errors.As(err, &p) && strings.HasPrefix(strings.ToLower(p.Message), "element not found") {
+		return fmt.Errorf("%w: %w", err, flow.ErrNoMatch)
+	}
+	return err
+}
+
 // FindElement finds a single element on the device.
 // Returns a cached element with text and bounds pre-populated.
 func (a *Adapter) FindElement(strategy, selector string) (*uiautomator2.Element, error) {
@@ -32,7 +45,7 @@ func (a *Adapter) FindElement(strategy, selector string) (*uiautomator2.Element,
 		"selector": selector,
 	})
 	if err != nil {
-		return nil, err
+		return nil, findErr(err)
 	}
 
 	var result ElementResult
@@ -135,7 +148,7 @@ func (a *Adapter) FindFirstOf(strategiesAndSelectors []string) (*uiautomator2.El
 		"strategies": payload,
 	})
 	if err != nil {
-		return nil, err
+		return nil, findErr(err)
 	}
 	var result ElementResult
 	if err := json.Unmarshal(resp.Result, &result); err != nil {
@@ -162,7 +175,7 @@ func (a *Adapter) FindAndClick(strategy, selector string) (*uiautomator2.Element
 		"selector": selector,
 	})
 	if err != nil {
-		return nil, err
+		return nil, findErr(err)
 	}
 
 	var result ElementResult

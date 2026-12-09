@@ -1,9 +1,13 @@
 package flow
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 )
+
+// ErrNoMatch is the one error a find wraps when no element matches; any other find error says nothing of absence.
+var ErrNoMatch = errors.New("no element matches")
 
 // Relation is how a relative selector's anchor places the candidates.
 type Relation int
@@ -66,7 +70,7 @@ func Resolve[E any](t ElementTree[E], sel Selector) (E, error) {
 			return zero, fmt.Errorf("anchor %s: %w", a.Sel.Describe(), err)
 		}
 		if len(anchors) == 0 {
-			return zero, fmt.Errorf("anchor %s not found", a.Sel.Describe())
+			return zero, fmt.Errorf("anchor %s: %w", a.Sel.Describe(), ErrNoMatch)
 		}
 		var matching []E
 		for _, anchor := range anchors {
@@ -81,7 +85,7 @@ func Resolve[E any](t ElementTree[E], sel Selector) (E, error) {
 		candidates = t.ContainsDescendants(candidates, sel.ContainsDescendants)
 	}
 	if len(candidates) == 0 {
-		return zero, fmt.Errorf("no elements match selector")
+		return zero, ErrNoMatch
 	}
 	return t.Pick(candidates, sel.Index)
 }
@@ -100,14 +104,14 @@ func anchorElements[E any](t ElementTree[E], anchor Selector) ([]E, error) {
 }
 
 // SelectByIndex picks candidates[index], counting from the end when index is
-// negative, or unindexed(candidates) when index is empty; an index that is no
-// integer or falls outside candidates is an error.
+// negative, or unindexed(candidates) when index is empty; no candidates or an
+// index outside them is ErrNoMatch, an index that is no integer another error.
 func SelectByIndex[E any](candidates []E, index string, unindexed func([]E) E) (E, error) {
 	var zero E
-	if len(candidates) == 0 {
-		return zero, fmt.Errorf("no candidates to pick from")
-	}
 	if index == "" {
+		if len(candidates) == 0 {
+			return zero, ErrNoMatch
+		}
 		return unindexed(candidates), nil
 	}
 	i, err := ParseIndex(index)
@@ -119,7 +123,7 @@ func SelectByIndex[E any](candidates []E, index string, unindexed func([]E) E) (
 		pos += len(candidates)
 	}
 	if pos < 0 || pos >= len(candidates) {
-		return zero, fmt.Errorf("index %d is out of range for %d matches", i, len(candidates))
+		return zero, fmt.Errorf("index %d with %d matches: %w", i, len(candidates), ErrNoMatch)
 	}
 	return candidates[pos], nil
 }
@@ -131,4 +135,34 @@ func ParseIndex(index string) (int, error) {
 		return 0, fmt.Errorf("index %q is not an integer", index)
 	}
 	return i, nil
+}
+
+// CheckIndexes returns the first error ParseIndex finds in sels or a selector nested in them.
+func CheckIndexes(sels ...*Selector) error {
+	var first error
+	for _, sel := range sels {
+		walkSelectors(sel, func(s *Selector) {
+			if s.Index == "" || first != nil {
+				return
+			}
+			if _, err := ParseIndex(s.Index); err != nil {
+				first = fmt.Errorf("selector %s: %w", s.Describe(), err)
+			}
+		})
+	}
+	return first
+}
+
+// walkSelectors calls visit on sel and every relative selector nested in it; a nil sel visits nothing.
+func walkSelectors(sel *Selector, visit func(*Selector)) {
+	if sel == nil {
+		return
+	}
+	visit(sel)
+	for _, r := range []*Selector{sel.ChildOf, sel.Below, sel.Above, sel.LeftOf, sel.RightOf, sel.ContainsChild, sel.InsideOf} {
+		walkSelectors(r, visit)
+	}
+	for _, r := range sel.ContainsDescendants {
+		walkSelectors(r, visit)
+	}
 }

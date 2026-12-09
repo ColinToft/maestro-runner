@@ -3,6 +3,7 @@ package uiautomator2
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -545,11 +546,14 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*uiautomator2.Element, *cor
 		return elem, info, nil
 	}
 
-	// For text-based selectors, try page source as fallback
+	// For text-based selectors, try page source as fallback; a no-match stands only if it too finds none.
 	if sel.Text != "" {
-		_, info, err := d.findElementByPageSourceOnce(sel)
-		if err == nil {
+		_, info, psErr := d.findElementByPageSourceOnce(sel)
+		if psErr == nil {
 			return nil, info, nil
+		}
+		if !errors.Is(psErr, flow.ErrNoMatch) {
+			return nil, nil, psErr
 		}
 	}
 
@@ -570,6 +574,10 @@ func (d *Driver) tryFindElementFast(strategies []LocatorStrategy) (*uiautomator2
 	for _, s := range strategies {
 		elem, err := d.client.FindElement(s.Strategy, s.Value)
 		if err != nil {
+			// Only a no-match from every strategy is a no-match.
+			if !errors.Is(err, flow.ErrNoMatch) {
+				return nil, nil, err
+			}
 			lastErr = err
 			continue
 		}
@@ -587,7 +595,7 @@ func (d *Driver) tryFindElementFast(strategies []LocatorStrategy) (*uiautomator2
 	if lastErr != nil {
 		return nil, nil, lastErr
 	}
-	return nil, nil, fmt.Errorf("element not found")
+	return nil, nil, fmt.Errorf("no locator strategies to try")
 }
 
 // tryFindElement attempts to find element using given strategies (single attempt).

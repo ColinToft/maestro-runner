@@ -599,6 +599,10 @@ func (se *ScriptEngine) ExpandStep(step flow.Step) flow.Step {
 		s.Env = se.expandMap(s.Env)
 	case *flow.RetryStep:
 		s.File = se.ExpandVariables(s.File)
+	case *flow.RepeatStep:
+		s.While.Platform = se.ExpandVariables(s.While.Platform)
+	case *flow.AssertConditionStep:
+		s.Condition.Platform = se.ExpandVariables(s.Condition.Platform)
 	}
 	return step
 }

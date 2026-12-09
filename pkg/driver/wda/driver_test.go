@@ -4710,29 +4710,43 @@ func TestInputTextTapError(t *testing.T) {
 	}
 }
 
-// assertNotVisible passes when the page source lacks the element and fails,
-// at its deadline, when the page source cannot be read.
-func TestAssertNotVisiblePassesOnlyOnAReadPageSource(t *testing.T) {
+// assertNotVisible and waitUntil notVisible pass only on flow.ErrNoMatch; an unreadable source or a malformed index fails.
+func TestNotVisiblePassesOnlyOnNoMatch(t *testing.T) {
+	const app = `<AppiumAUT><XCUIElementTypeApplication type="XCUIElementTypeApplication" x="0" y="0" width="390" height="844">%s</XCUIElementTypeApplication></AppiumAUT>`
+	shown := fmt.Sprintf(app, `<XCUIElementTypeStaticText type="XCUIElementTypeStaticText" label="SomeText" visible="true" x="10" y="10" width="100" height="20"/>`)
 	for _, c := range []struct {
 		name   string
 		source interface{}
+		sel    flow.Selector
 		pass   bool
 	}{
-		{"element absent", `<AppiumAUT><XCUIElementTypeApplication type="XCUIElementTypeApplication" x="0" y="0" width="390" height="844"/></AppiumAUT>`, true},
-		{"source unreadable", map[string]interface{}{"error": "not found"}, false},
+		{"element absent", fmt.Sprintf(app, ""), flow.Selector{Text: "SomeText"}, true},
+		{"source unreadable", map[string]interface{}{"error": "unknown error", "message": "source failed"}, flow.Selector{Text: "SomeText"}, false},
+		{"malformed index with the element shown", shown, flow.Selector{Text: "SomeText", Index: "first"}, false},
+		{"out-of-range index", shown, flow.Selector{Text: "SomeText", Index: "3"}, true},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			jsonResponse(w, map[string]interface{}{"value": c.source})
+			if strings.Contains(r.URL.Path, "/window/size") {
+				jsonResponse(w, map[string]interface{}{"value": map[string]interface{}{"width": 390.0, "height": 844.0}})
+				return
+			}
+			if strings.Contains(r.URL.Path, "/source") {
+				jsonResponse(w, map[string]interface{}{"value": c.source})
+				return
+			}
+			jsonResponse(w, map[string]interface{}{"value": map[string]interface{}{"error": "no such element", "message": "none"}})
 		}))
 		driver := createTestDriver(server)
-		result := driver.assertNotVisible(&flow.AssertNotVisibleStep{
-			Selector: flow.Selector{Text: "SomeText"},
-			BaseStep: flow.BaseStep{TimeoutMs: 500},
-		})
+		sel := c.sel
+		assert := driver.assertNotVisible(&flow.AssertNotVisibleStep{Selector: sel, BaseStep: flow.BaseStep{TimeoutMs: 500}})
+		wait := driver.waitUntil(&flow.WaitUntilStep{NotVisible: &sel, BaseStep: flow.BaseStep{TimeoutMs: 500}})
 		server.Close()
-		if result.Success != c.pass {
-			t.Errorf("%s: assertNotVisible success = %v (%v), want %v", c.name, result.Success, result.Error, c.pass)
+		if assert.Success != c.pass {
+			t.Errorf("%s: assertNotVisible success = %v (%v), want %v", c.name, assert.Success, assert.Error, c.pass)
+		}
+		if wait.Success != c.pass {
+			t.Errorf("%s: waitUntil notVisible success = %v (%v), want %v", c.name, wait.Success, wait.Error, c.pass)
 		}
 	}
 }
@@ -6155,8 +6169,8 @@ func TestElementGoneWhenAnyReadSaysItLeftTheTree(t *testing.T) {
 	}
 }
 
-// isElementGone classifies by WDA's error code alone.
-func TestIsElementGone(t *testing.T) {
+// A WDA error is flow.ErrNoMatch by its W3C code alone.
+func TestWDAErrorIsNoMatchByCodeAlone(t *testing.T) {
 	cases := []struct {
 		err  error
 		gone bool
@@ -6170,8 +6184,8 @@ func TestIsElementGone(t *testing.T) {
 		{nil, false},
 	}
 	for _, tc := range cases {
-		if got := isElementGone(tc.err); got != tc.gone {
-			t.Errorf("isElementGone(%v)=%v, want %v", tc.err, got, tc.gone)
+		if got := errors.Is(tc.err, flow.ErrNoMatch); got != tc.gone {
+			t.Errorf("errors.Is(%v, flow.ErrNoMatch)=%v, want %v", tc.err, got, tc.gone)
 		}
 	}
 }

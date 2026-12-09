@@ -6,6 +6,7 @@ package devicelab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -547,8 +548,7 @@ var webFields = []string{
 	"css", "testId", "name", "placeholder", "href", "alt", "title", "role", "id", "text", "textContains", "textRegex",
 }
 
-// readableFields are the fields some finder reads; a find fails a selector no one finder reads whole.
-var readableFields = flow.SelectorFieldSet(append(slices.Clone(nativeFields), webFields...)...)
+var nativeFieldSet = flow.SelectorFieldSet(nativeFields...)
 
 // webReads reports whether findWebOnce reads every field sel sets: exactly one of webFields.
 func webReads(sel flow.Selector) bool {
@@ -556,21 +556,24 @@ func webReads(sel flow.Selector) bool {
 	return len(set) == 1 && slices.Contains(webFields, set[0])
 }
 
+// webRefusal is the web finder's refusal of a selector it does not read whole; nil when webReads.
+func webRefusal(sel flow.Selector) error {
+	if webReads(sel) {
+		return nil
+	}
+	return fmt.Errorf("the web finder reads one field per selector, and %s sets %s", sel.Describe(), strings.Join(flow.SetFields(sel), ", "))
+}
+
 // nativeReads reports whether the native finders read every field sel sets.
 func nativeReads(sel flow.Selector) bool { return flow.OnlyFields(sel, nativeFields...) }
 
-// checkFinders fails a selector that neither the native nor the web finder reads whole.
-func checkFinders(sel flow.Selector) error {
-	if nativeReads(sel) || webReads(sel) {
+// UnreadableFields implements core.Driver: the web finder reads a lone web
+// field; the native finders read any other selector, its anchors included.
+func (d *Driver) UnreadableFields(sel flow.Selector) []string {
+	if webReads(sel) {
 		return nil
 	}
-	return fmt.Errorf("selector %s sets %s; devicelab reads a web field only as a selector's one field",
-		sel.Describe(), strings.Join(flow.SetFields(sel), ", "))
-}
-
-// UnreadableFields implements core.Driver: any field outside readableFields, in any combination.
-func (d *Driver) UnreadableFields(sel flow.Selector) []string {
-	return flow.FieldsOutside(sel, readableFields)
+	return flow.CheckUnsupportedFields(&sel, func(s flow.Selector) []string { return flow.FieldsOutside(s, nativeFieldSet) })
 }
 
 // GetPlatformInfo returns device/platform information.
@@ -769,6 +772,20 @@ func (d *Driver) findFocused() (core.Element, error) {
 	return nil, fmt.Errorf("no focused element")
 }
 
+// findWeb runs the web finder once; with no CDP socket there is no web content, so nothing matches.
+func (d *Driver) findWeb(sel flow.Selector) (core.Element, error) {
+	if err := webRefusal(sel); err != nil {
+		return nil, err
+	}
+	if d.webView == nil || !d.webView.isConnected() {
+		if d.knownCDPType == "" {
+			return nil, fmt.Errorf("no web content on screen for %s: %w", sel.Describe(), flow.ErrNoMatch)
+		}
+		return nil, fmt.Errorf("the %s CDP target is not connected", d.knownCDPType)
+	}
+	return d.webView.findWebOnce(sel)
+}
+
 // isBrowserMode returns true if we know the CDP target is a Chrome browser (not an embedded WebView).
 // Set from socket name when CDP socket is detected — does NOT require an active connection,
 // so native strategies are skipped even while Rod is still connecting.
@@ -900,7 +917,7 @@ func (d *Driver) findElementDirectWithContext(ctx context.Context, sel flow.Sele
 
 			// Browser mode: skip native strategies — all content is web
 			if d.isBrowserMode() {
-				lastErr = fmt.Errorf("element '%s' not found via CDP", sel.Describe())
+				_, lastErr = d.findWeb(sel)
 				time.Sleep(100 * time.Millisecond)
 				continue
 			}
@@ -988,10 +1005,13 @@ func (d *Driver) findElementWithOptions(sel flow.Selector, optional bool, stepTi
 
 // findElementWithContext finds an element using context for deadline management.
 func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector, preferClickable bool, fastMode bool) (*uiautomator2.Element, *core.ElementInfo, error) {
-	if err := checkFinders(sel); err != nil {
-		return nil, nil, err
-	}
 	native := nativeReads(sel)
+	// Browser mode and a selector the native finders cannot read leave the web finder alone.
+	if d.isBrowserMode() || !native {
+		if err := webRefusal(sel); err != nil {
+			return nil, nil, err
+		}
+	}
 
 	// Page source paths are native-only — skip in browser mode
 	if !d.isBrowserMode() {
@@ -1064,7 +1084,7 @@ func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector, 
 
 			// Browser mode and web-only selectors skip native strategies.
 			if d.isBrowserMode() || !native {
-				lastErr = fmt.Errorf("element '%s' not found via CDP", sel.Describe())
+				_, lastErr = d.findWeb(sel)
 				time.Sleep(100 * time.Millisecond)
 				continue
 			}
@@ -1107,12 +1127,17 @@ func (d *Driver) calculateTimeout(optional bool, stepTimeoutMs int) time.Duratio
 
 // findElementOnce finds an element with a single attempt (no polling).
 func (d *Driver) findElementOnce(sel flow.Selector) (*uiautomator2.Element, *core.ElementInfo, error) {
-	if err := checkFinders(sel); err != nil {
-		return nil, nil, err
-	}
-
 	// Keep WebView connection in sync
 	d.ensureWebViewConnection()
+
+	// Browser mode and web-only selectors read the web finder alone.
+	if d.isBrowserMode() || !nativeReads(sel) {
+		webElem, err := d.findWeb(sel)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, webAnswer(webElem), nil
+	}
 
 	// Try Rod/CDP first (one shot) — if WebView is connected and not a special selector type
 	if d.webView != nil && d.webView.isConnected() && !sel.HasRelativeSelector() {
@@ -1122,11 +1147,6 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*uiautomator2.Element, *cor
 			return nil, webAnswer(webElem), nil
 		}
 		logger.Debug("[CDP] findWebOnce miss in findElementOnce: %s — %v", sel.Describe(), err)
-	}
-
-	// Browser mode and web-only selectors skip all native strategies.
-	if d.isBrowserMode() || !nativeReads(sel) {
-		return nil, nil, fmt.Errorf("element '%s' not found via CDP", sel.Describe())
 	}
 
 	// Handle relative selectors with single page source fetch
@@ -1160,11 +1180,14 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*uiautomator2.Element, *cor
 		return elem, info, nil
 	}
 
-	// For text-based selectors, try page source as fallback
+	// For text-based selectors, try page source as fallback; a no-match stands only if it too finds none.
 	if sel.Text != "" {
-		_, info, err := d.findElementByPageSourceOnce(sel)
-		if err == nil {
+		_, info, psErr := d.findElementByPageSourceOnce(sel)
+		if psErr == nil {
 			return nil, info, nil
+		}
+		if !errors.Is(psErr, flow.ErrNoMatch) {
+			return nil, nil, psErr
 		}
 	}
 
@@ -1191,6 +1214,10 @@ func (d *Driver) tryFindElementFast(strategies []LocatorStrategy) (*uiautomator2
 	for _, s := range strategies {
 		elem, err := d.client.FindElement(s.Strategy, s.Value)
 		if err != nil {
+			// Only a no-match from every strategy is a no-match.
+			if !errors.Is(err, flow.ErrNoMatch) {
+				return nil, nil, err
+			}
 			lastErr = err
 			continue
 		}
@@ -1206,7 +1233,7 @@ func (d *Driver) tryFindElementFast(strategies []LocatorStrategy) (*uiautomator2
 	if lastErr != nil {
 		return nil, nil, lastErr
 	}
-	return nil, nil, fmt.Errorf("element not found")
+	return nil, nil, fmt.Errorf("no locator strategies to try")
 }
 
 // tryFindElement attempts to find element using given strategies (single attempt).

@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -45,33 +46,60 @@ func (t rowTree) Pick(candidates []*row, index string) (*row, error) {
 	return SelectByIndex(candidates, index, func(c []*row) *row { return c[0] })
 }
 
-// SelectByIndex counts from the start, or from the end when negative, picks
-// unindexed's choice without an index, and refuses an index that is no integer
-// or falls outside the candidates.
+// SelectByIndex counts from the start, or from the end when negative, and
+// picks unindexed's choice without an index; no candidates or an index outside
+// them is ErrNoMatch, and an index that is no integer is another error, matches or not.
 func TestSelectByIndexPicksOrRefuses(t *testing.T) {
-	candidates := []string{"a", "b", "c"}
+	three := []string{"a", "b", "c"}
 	last := func(c []string) string { return c[len(c)-1] }
 	cases := []struct {
-		index string
-		want  string // "" when refused
+		candidates []string
+		index      string
+		want       string // the pick, or "noMatch" or "malformed"
 	}{
-		{"", "c"}, {"0", "a"}, {"2", "c"}, {"-1", "c"}, {"-3", "a"},
-		{"3", ""}, {"99", ""}, {"-4", ""}, {"abc", ""}, {"${INDEX}", ""}, {"1.5", ""},
+		{three, "", "c"}, {three, "0", "a"}, {three, "2", "c"}, {three, "-1", "c"}, {three, "-3", "a"},
+		{three, "3", "noMatch"}, {three, "99", "noMatch"}, {three, "-4", "noMatch"},
+		{nil, "", "noMatch"}, {nil, "0", "noMatch"}, {nil, "-1", "noMatch"},
+		{three, "abc", "malformed"}, {three, "${INDEX}", "malformed"}, {three, "1.5", "malformed"}, {nil, "first", "malformed"},
 	}
 	for _, c := range cases {
-		got, err := SelectByIndex(candidates, c.index, last)
-		if c.want == "" {
-			if err == nil {
-				t.Errorf("index %q: picked %q, want an error", c.index, got)
+		got, err := SelectByIndex(c.candidates, c.index, last)
+		switch c.want {
+		case "noMatch":
+			if !errors.Is(err, ErrNoMatch) {
+				t.Errorf("%v index %q: %q (%v), want ErrNoMatch", c.candidates, c.index, got, err)
 			}
-			continue
-		}
-		if err != nil || got != c.want {
-			t.Errorf("index %q: got %q (%v), want %q", c.index, got, err, c.want)
+		case "malformed":
+			if err == nil || errors.Is(err, ErrNoMatch) {
+				t.Errorf("%v index %q: %q (%v), want a non-ErrNoMatch error", c.candidates, c.index, got, err)
+			}
+		default:
+			if err != nil || got != c.want {
+				t.Errorf("%v index %q: got %q (%v), want %q", c.candidates, c.index, got, err, c.want)
+			}
 		}
 	}
-	if _, err := SelectByIndex([]string{}, "", last); err == nil {
-		t.Error("SelectByIndex picked from no candidates")
+}
+
+// CheckIndexes finds a malformed index on any selector or nested anchor, and passes integers and no index.
+func TestCheckIndexesReadsEveryNestedIndex(t *testing.T) {
+	cases := []struct {
+		name string
+		sels []*Selector
+		bad  bool
+	}{
+		{"none", nil, false},
+		{"a nil selector", []*Selector{nil}, false},
+		{"integers", []*Selector{{Text: "a", Index: "0"}, {Text: "b", Index: "-1", Below: &Selector{Text: "c", Index: "2"}}}, false},
+		{"own index", []*Selector{{Text: "a", Index: "first"}}, true},
+		{"the second selector", []*Selector{{Text: "a"}, {Text: "b", Index: "x"}}, true},
+		{"an anchor", []*Selector{{Text: "a", Below: &Selector{Text: "c", Index: "last"}}}, true},
+		{"a descendant", []*Selector{{ContainsDescendants: []*Selector{{Text: "c", Index: "1.5"}}}}, true},
+	}
+	for _, c := range cases {
+		if err := CheckIndexes(c.sels...); (err != nil) != c.bad {
+			t.Errorf("%s: CheckIndexes = %v, want bad=%v", c.name, err, c.bad)
+		}
 	}
 }
 
@@ -92,8 +120,8 @@ func TestRelativeAnchorsListsEveryAnchor(t *testing.T) {
 	}
 }
 
-// Resolve applies every anchor and the index; an anchor's index that is out of
-// range, negative past the start, or no integer fails the find with its cause.
+// Resolve applies every anchor and the index; an anchor or candidate that is
+// absent or out of range is ErrNoMatch, an index that is no integer another error.
 func TestResolveAppliesAnchorsAndIndexes(t *testing.T) {
 	header := &row{name: "Header", y: 0}
 	tree := rowTree{header, {name: "Item", y: 10}, {name: "Item", y: 20}, {name: "Footer", y: 30}}
@@ -109,18 +137,24 @@ func TestResolveAppliesAnchorsAndIndexes(t *testing.T) {
 		{"below and above", Selector{Below: &Selector{Text: "Header"}, Above: &Selector{Text: "Footer"}, Index: "-1"}, 20, ""},
 		{"an indexed anchor", Selector{Text: "Item", Below: &Selector{Text: "Item", Index: "0"}}, 20, ""},
 		{"an anchor indexed from the end", Selector{Text: "Footer", Below: &Selector{Text: "Item", Index: "-1"}}, 30, ""},
-		{"an anchor index out of range", Selector{Text: "Footer", Below: &Selector{Text: "Item", Index: "2"}}, 0, "out of range"},
-		{"an anchor index negative past the start", Selector{Text: "Footer", Below: &Selector{Text: "Item", Index: "-3"}}, 0, "out of range"},
+		{"an anchor index out of range", Selector{Text: "Footer", Below: &Selector{Text: "Item", Index: "2"}}, 0, "noMatch"},
+		{"an anchor index negative past the start", Selector{Text: "Footer", Below: &Selector{Text: "Item", Index: "-3"}}, 0, "noMatch"},
 		{"an anchor index left a variable", Selector{Text: "Footer", Below: &Selector{Text: "Item", Index: "${N}"}}, 0, "not an integer"},
-		{"an absent anchor", Selector{Text: "Footer", Below: &Selector{Text: "Nothing"}}, 0, "not found"},
-		{"no candidate stands below", Selector{Text: "Header", Below: &Selector{Text: "Footer"}}, 0, "no elements match"},
-		{"own index out of range", Selector{Text: "Footer", Index: "1"}, 0, "out of range"},
+		{"an absent anchor", Selector{Text: "Footer", Below: &Selector{Text: "Nothing"}}, 0, "noMatch"},
+		{"no candidate stands below", Selector{Text: "Header", Below: &Selector{Text: "Footer"}}, 0, "noMatch"},
+		{"own index out of range", Selector{Text: "Footer", Index: "1"}, 0, "noMatch"},
 	}
 	for _, c := range cases {
 		got, err := Resolve(tree, c.sel)
+		if c.wantErr == "noMatch" {
+			if !errors.Is(err, ErrNoMatch) {
+				t.Errorf("%s: Resolve = %v, %v; want ErrNoMatch", c.name, got, err)
+			}
+			continue
+		}
 		if c.wantErr != "" {
-			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
-				t.Errorf("%s: Resolve = %v, %v; want an error containing %q", c.name, got, err, c.wantErr)
+			if err == nil || errors.Is(err, ErrNoMatch) || !strings.Contains(err.Error(), c.wantErr) {
+				t.Errorf("%s: Resolve = %v, %v; want a non-ErrNoMatch error containing %q", c.name, got, err, c.wantErr)
 			}
 			continue
 		}

@@ -315,7 +315,7 @@ func (d *Driver) assertVisible(step *flow.AssertVisibleStep) *core.CommandResult
 	}
 
 	// Browser mode: use JS RAF-based polling (60fps in-browser, single CDP call).
-	if d.isBrowserMode() && d.webView != nil && d.webView.isConnected() {
+	if d.browserHelperReads(step.Selector) {
 		timeout := step.TimeoutMs
 		if timeout <= 0 {
 			timeout = 5000
@@ -333,6 +333,11 @@ func (d *Driver) assertVisible(step *flow.AssertVisibleStep) *core.CommandResult
 	}
 
 	return errorResult(fmt.Errorf("element not visible"), "Element exists but is not visible")
+}
+
+// browserHelperReads reports whether the browser-mode JS helper, which reads one web field, reads sel whole.
+func (d *Driver) browserHelperReads(sel flow.Selector) bool {
+	return d.isBrowserMode() && d.webView != nil && d.webView.isConnected() && webReads(sel)
 }
 
 // assertVisibleBrowser uses the injected __maestro.waitForVisible() JS helper.
@@ -372,7 +377,7 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 	}
 
 	// Browser mode: use JS RAF-based polling (60fps in-browser, single CDP call).
-	if d.isBrowserMode() && d.webView != nil && d.webView.isConnected() {
+	if d.browserHelperReads(step.Selector) {
 		return d.assertNotVisibleBrowser(step.Selector, timeout)
 	}
 
@@ -380,12 +385,16 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 	pollInterval := 500 * time.Millisecond
 
 	for {
-		_, info, err := d.findElementQuick(step.Selector, 0)
-		if err != nil || info == nil {
+		// Only a no-match is absence; any other error keeps polling and fails at the deadline.
+		_, _, err := d.findElementQuick(step.Selector, 0)
+		if errors.Is(err, flow.ErrNoMatch) {
 			return successResult("Element is not visible", nil)
 		}
 
 		if time.Now().After(deadline) {
+			if err != nil {
+				return errorResult(err, fmt.Sprintf("Could not check that the element is gone: %v", err))
+			}
 			return errorResult(fmt.Errorf("element is visible"), "Element should not be visible but was found")
 		}
 
@@ -402,8 +411,7 @@ func (d *Driver) assertNotVisibleBrowser(sel flow.Selector, timeoutMs int) *core
 
 	page := d.webView.rodPage()
 	if page == nil {
-		// Fallback to native polling
-		return nil
+		return errorResult(fmt.Errorf("no CDP connection"), fmt.Sprintf("Could not check that %s is gone: no CDP", desc))
 	}
 
 	result, err := page.Timeout(time.Duration(timeoutMs+1000) * time.Millisecond).Evaluate(
@@ -411,8 +419,7 @@ func (d *Driver) assertNotVisibleBrowser(sel flow.Selector, timeoutMs int) *core
 			selectorType, selectorValue, timeoutMs).ByPromise(),
 	)
 	if err != nil {
-		// JS evaluation failed (e.g. page navigated) — element is gone
-		return successResult(fmt.Sprintf("Element %s is not visible", desc), nil)
+		return errorResult(err, fmt.Sprintf("Could not check that %s is gone: %v", desc, err))
 	}
 
 	if result.Value.Bool() {
@@ -728,7 +735,7 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 			if isElementOnScreen(info, width, height) {
 				return successResult(fmt.Sprintf("Element found after %d scrolls", i), info)
 			}
-		} else if err != nil && !isElementNotFoundError(err) {
+		} else if err != nil && !errors.Is(err, flow.ErrNoMatch) {
 			// Infrastructure failure (dead session, connection refused, etc.):
 			// surface immediately rather than silently looping through all scrolls.
 			return errorResult(err, "Failed to find element")
@@ -808,28 +815,6 @@ func isElementOnScreen(info *core.ElementInfo, screenWidth, screenHeight int) bo
 		return false
 	}
 	return b.X+b.Width > 0 && b.X < screenWidth && b.Y+b.Height > 0 && b.Y < screenHeight
-}
-
-// isElementNotFoundError distinguishes expected "not on screen yet" errors
-// (which scrollUntilVisible should swallow and keep scrolling) from real
-// infrastructure failures that should propagate immediately.
-func isElementNotFoundError(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	for _, phrase := range []string{
-		"not found",
-		"no elements match",
-		"no such element",
-		"could not be located",
-		"context deadline exceeded",
-	} {
-		if strings.Contains(msg, phrase) {
-			return true
-		}
-	}
-	return false
 }
 
 func (d *Driver) swipe(step *flow.SwipeStep) *core.CommandResult {
@@ -1825,7 +1810,7 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 	}
 
 	// Browser mode: use JS RAF-based polling (60fps in-browser, single CDP call).
-	if d.isBrowserMode() && d.webView != nil && d.webView.isConnected() {
+	if d.browserHelperReads(*selector) {
 		if waitingForVisible {
 			return d.assertVisibleBrowser(*selector, timeoutMs)
 		}
@@ -1841,6 +1826,7 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 	// target would corrupt state for persistent buttons (e.g. Preload
 	// Details which stays on screen but triggers an async update — we
 	// saw this break Native Stack - Preload Flow with triple-taps).
+	var lastErr error
 	for {
 		select {
 		case <-ctx.Done():
@@ -1849,6 +1835,9 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 					context.DeadlineExceeded,
 					fmt.Sprintf("Element '%s' not visible within %v", selector.Describe(), timeout),
 				)
+			}
+			if lastErr != nil {
+				return errorResult(lastErr, fmt.Sprintf("Could not check that '%s' is gone: %v", selector.Describe(), lastErr))
 			}
 			return errorResult(
 				context.DeadlineExceeded,
@@ -1861,10 +1850,12 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 					return successResult("Element is now visible", info)
 				}
 			} else {
-				_, info, err := d.findElementOnce(*step.NotVisible)
-				if err != nil || info == nil {
+				// Only a no-match is absence; any other error keeps polling.
+				_, _, err := d.findElementOnce(*step.NotVisible)
+				if errors.Is(err, flow.ErrNoMatch) {
 					return successResult("Element is no longer visible", nil)
 				}
+				lastErr = err
 			}
 		}
 	}

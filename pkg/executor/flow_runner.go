@@ -190,7 +190,8 @@ func (fr *FlowRunner) Run() FlowResult {
 		for _, step := range fr.flow.Config.OnFlowStart {
 			result := fr.executeNestedStep(step)
 			if !result.Success && fr.stops(step) {
-				// onFlowStart failed - fail the flow
+				// onFlowStart failed - fail the flow; onFlowComplete runs before End.
+				onFlowComplete()
 				return fr.failBeforeSteps(flowStart, fmt.Sprintf("onFlowStart failed: %v", result.Error))
 			}
 		}
@@ -410,6 +411,9 @@ type screenshotSink struct {
 
 // dispatch runs one step, at any depth, through the handler for its kind.
 func (fr *FlowRunner) dispatch(step flow.Step, sink screenshotSink) *core.CommandResult {
+	if err := fr.checkIndexes(step); err != nil {
+		return &core.CommandResult{Success: false, Error: err, Message: err.Error()}
+	}
 	var result *core.CommandResult
 	switch s := step.(type) {
 	// JS/Scripting steps - handled by ScriptEngine
@@ -601,6 +605,19 @@ func (fr *FlowRunner) failBeforeSteps(flowStart time.Time, errMsg string) FlowRe
 	}
 }
 
+// checkIndexes is the one gate for indexes: every selector an expanded step
+// reads, a live condition's included, must hold an integer index or none.
+func (fr *FlowRunner) checkIndexes(step flow.Step) error {
+	sels := flow.ExtractSelectors(step)
+	for _, c := range flow.StepConditions(step) {
+		if !conditionRuledOut(*c, fr.driver) {
+			e := fr.script.expandCondition(*c)
+			sels = append(sels, e.Visible, e.NotVisible)
+		}
+	}
+	return flow.CheckIndexes(sels...)
+}
+
 // checkReadable returns the first refusal among every step that can run from
 // steps, written in file, whose files it loads where the path has no variable;
 // one whose path does is walked when loadFlowFile loads it. Selectors are
@@ -640,7 +657,7 @@ func (fr *FlowRunner) checkReadable(steps []flow.Step, file string) error {
 		var err error
 		switch s := step.(type) {
 		case *flow.RepeatStep:
-			if !(whileSet(s.While) && ruledOut(s.While)) {
+			if !ruledOut(s.While) {
 				err = fr.checkReadable(s.Steps, file)
 			}
 		case *flow.RetryStep:
@@ -688,14 +705,20 @@ func (fr *FlowRunner) loadFlowFile(path, what string) (*flow.Flow, *core.Command
 // stops reports whether a failed step ends its sequence: one that is not optional does, and every one does after a refusal.
 func (fr *FlowRunner) stops(step flow.Step) bool { return !step.IsOptional() || fr.refused != nil }
 
-// whileSet reports whether a repeat's while: states a condition, which then gates every iteration.
-func whileSet(c flow.Condition) bool {
-	return c.Platform != "" || c.Visible != nil || c.NotVisible != nil || c.Script != ""
+// whileLoops reports whether a repeat's while: states a loop condition; a platform: alone only gates the body.
+func whileLoops(c flow.Condition) bool {
+	return c.Visible != nil || c.NotVisible != nil || c.Script != ""
 }
 
 // executeRepeat handles repeat step execution.
 func (fr *FlowRunner) executeRepeat(step *flow.RepeatStep) *core.CommandResult {
-	hasWhile := whileSet(step.While)
+	if conditionRuledOut(step.While, fr.driver) {
+		return &core.CommandResult{
+			Success: true,
+			Message: fmt.Sprintf("Skipped on platform %s", fr.driver.GetPlatformInfo().Platform),
+		}
+	}
+	hasWhile := whileLoops(step.While)
 
 	defaultTimes := 1
 	if hasWhile && step.Times == "" {

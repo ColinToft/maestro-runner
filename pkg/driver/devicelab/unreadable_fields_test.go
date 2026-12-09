@@ -2,18 +2,20 @@ package devicelab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
+	"github.com/go-rod/rod"
 )
 
-// devicelab reads each native field in any combination and each web field,
-// in every mode: a static set.
-func TestUnreadableFieldsAreTheOnesNoFinderReads(t *testing.T) {
+// devicelab reads a lone web field, or native fields in any combination, anchors included, in every mode.
+func TestUnreadableFieldsAreTheOnesNoFinderReadsWhole(t *testing.T) {
 	yes := true
 	cases := []struct {
 		name string
@@ -26,7 +28,10 @@ func TestUnreadableFieldsAreTheOnesNoFinderReads(t *testing.T) {
 			ID: "a", Text: "b", CSS: "c", Enabled: &yes, Selected: &yes, Checked: &yes, Focused: &yes, Index: "1", Width: 5,
 			Below: &flow.Selector{Text: "c"}, Above: &flow.Selector{Text: "d"},
 		}, nil},
-		{"a web field beside text", flow.Selector{TestID: "t", Text: "Save"}, nil},
+		{"a web field beside text", flow.Selector{TestID: "t", Text: "Save"}, []string{"testId"}},
+		{"a web field beside a state", flow.Selector{Role: "button", Enabled: &yes}, []string{"role"}},
+		{"a web field beside an anchor", flow.Selector{TextContains: "a", Below: &flow.Selector{Text: "c"}}, []string{"textContains"}},
+		{"a web field in an anchor", flow.Selector{Text: "Save", Below: &flow.Selector{TestID: "t"}}, []string{"testId"}},
 		{"read by neither", flow.Selector{Traits: "button", Text: "Save"}, []string{"traits"}},
 	}
 	for _, mode := range []string{"", "browser"} {
@@ -38,34 +43,99 @@ func TestUnreadableFieldsAreTheOnesNoFinderReads(t *testing.T) {
 	}
 }
 
-// A find fails at once a selector that neither the native finders nor
-// findWebOnce read whole: a web field beside any other field.
-func TestAFindFailsASelectorNoOneFinderReadsWhole(t *testing.T) {
+// A find reads only the web finder in browser mode or for a selector the native
+// finders cannot read, so it refuses at once a selector that finder cannot read whole.
+func TestAFindRefusesWhatItsOneFinderCannotReadWhole(t *testing.T) {
 	yes := true
 	cases := []struct {
 		name    string
+		mode    string
 		sel     flow.Selector
 		refused bool
 	}{
-		{"web field alone", flow.Selector{TestID: "t"}, false},
-		{"textRegex alone", flow.Selector{TextRegex: "a.*"}, false},
-		{"native fields together", flow.Selector{ID: "a", Text: "b", Enabled: &yes, Below: &flow.Selector{Text: "c"}}, false},
-		{"a web field beside text", flow.Selector{TestID: "t", Text: "Save"}, true},
-		{"role with a state", flow.Selector{Role: "button", Enabled: &yes}, true},
-		{"textContains with an anchor", flow.Selector{TextContains: "a", Below: &flow.Selector{Text: "c"}}, true},
+		{"web field alone", "", flow.Selector{TestID: "t"}, false},
+		{"web field alone in browser mode", "browser", flow.Selector{TestID: "t"}, false},
+		{"a web field beside text", "", flow.Selector{TestID: "t", Text: "Save"}, true},
+		{"role with a state", "", flow.Selector{Role: "button", Enabled: &yes}, true},
+		{"text with a state in browser mode", "browser", flow.Selector{Text: "Save", Enabled: &yes}, true},
+		{"text with an anchor in browser mode", "browser", flow.Selector{Text: "Save", Below: &flow.Selector{Text: "c"}}, true},
+		{"text with an index in browser mode", "browser", flow.Selector{Text: "Save", Index: "1"}, true},
 	}
 	for _, c := range cases {
-		if err := checkFinders(c.sel); (err != nil) != c.refused {
-			t.Errorf("%s: checkFinders = %v, want refused=%v", c.name, err, c.refused)
+		d := &Driver{knownCDPType: c.mode}
+		_, _, onceErr := d.findElementOnce(c.sel)
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		_, _, ctxErr := d.findElementWithContext(ctx, c.sel, false, false)
+		cancel()
+		for name, err := range map[string]error{"findElementOnce": onceErr, "findElementWithContext": ctxErr} {
+			gotRefused := err != nil && strings.Contains(err.Error(), "one field per selector")
+			if gotRefused != c.refused {
+				t.Errorf("%s: %s = %v, want refused=%v", c.name, name, err, c.refused)
+			}
+			if c.refused && errors.Is(err, flow.ErrNoMatch) {
+				t.Errorf("%s: %s refusal %v wraps ErrNoMatch", c.name, name, err)
+			}
 		}
-		if !c.refused {
-			continue
+	}
+}
+
+// With no CDP socket there is no web content, so a lone web field matches nothing.
+func TestALoneWebFieldMatchesNothingWithoutWebContent(t *testing.T) {
+	if _, _, err := (&Driver{}).findElementOnce(flow.Selector{TestID: "t"}); !errors.Is(err, flow.ErrNoMatch) {
+		t.Errorf("findElementOnce = %v, want ErrNoMatch", err)
+	}
+	d := &Driver{knownCDPType: "webview"}
+	d.webView = newWebViewManager(nil)
+	if _, err := d.findWeb(flow.Selector{TestID: "t"}); err == nil || errors.Is(err, flow.ErrNoMatch) {
+		t.Errorf("findWeb with an unconnected CDP target = %v, want a non-ErrNoMatch error", err)
+	}
+}
+
+// assertNotVisible fails a selector no one finder reads whole; it never passes on the refusal.
+func TestAssertNotVisibleFailsASelectorNoOneFinderReadsWhole(t *testing.T) {
+	d := New(&mockDeviceLabClient{}, &core.PlatformInfo{}, &mockShell{})
+	result := d.assertNotVisible(&flow.AssertNotVisibleStep{BaseStep: flow.BaseStep{TimeoutMs: 100}, Selector: flow.Selector{TestID: "t", Text: "Save"}})
+	if result.Success || !strings.Contains(result.Error.Error(), "one field per selector") {
+		t.Errorf("assertNotVisible = %v (%v), want the refusal", result.Success, result.Error)
+	}
+}
+
+// In browser mode the one-field JS helper serves only a selector it reads whole;
+// any other fails with the refusal, from assertVisible, assertNotVisible and waitUntil alike.
+func TestBrowserHelperServesOnlyALoneWebField(t *testing.T) {
+	yes := true
+	browser := func() *Driver {
+		d := New(&mockDeviceLabClient{}, &core.PlatformInfo{}, &mockShell{})
+		d.webView = &webViewManager{page: &rod.Page{}, cdpType: "browser"}
+		d.cdpStateFunc = func() *core.CDPInfo { return &core.CDPInfo{Available: true, Socket: "chrome_devtools_remote"} }
+		d.knownCDPType = "browser"
+		return d
+	}
+	if !browser().browserHelperReads(flow.Selector{TestID: "t"}) {
+		t.Error("browserHelperReads(testId) = false, want true")
+	}
+	if (&Driver{webView: &webViewManager{page: &rod.Page{}}}).browserHelperReads(flow.Selector{TestID: "t"}) {
+		t.Error("browserHelperReads outside browser mode = true, want false")
+	}
+	for _, sel := range []flow.Selector{
+		{Text: "Save", Enabled: &yes},
+		{Text: "Save", Index: "1"},
+		{Text: "Save", Below: &flow.Selector{Text: "c"}},
+		{TestID: "t", Text: "Save"},
+	} {
+		if browser().browserHelperReads(sel) {
+			t.Errorf("%s: browserHelperReads = true, want false", sel.Describe())
 		}
-		if _, _, err := (&Driver{}).findElementOnce(c.sel); err == nil || !strings.Contains(err.Error(), "only as a selector's one field") {
-			t.Errorf("%s: findElementOnce = %v, want the refusal", c.name, err)
-		}
-		if _, _, err := (&Driver{}).findElementWithContext(context.Background(), c.sel, false, false); err == nil || !strings.Contains(err.Error(), "only as a selector's one field") {
-			t.Errorf("%s: findElementWithContext = %v, want the refusal", c.name, err)
+		s := sel
+		for name, result := range map[string]*core.CommandResult{
+			"assertVisible":        browser().assertVisible(&flow.AssertVisibleStep{BaseStep: flow.BaseStep{TimeoutMs: 100}, Selector: s}),
+			"assertNotVisible":     browser().assertNotVisible(&flow.AssertNotVisibleStep{BaseStep: flow.BaseStep{TimeoutMs: 100}, Selector: s}),
+			"waitUntil visible":    browser().waitUntil(&flow.WaitUntilStep{BaseStep: flow.BaseStep{TimeoutMs: 100}, Visible: &s}),
+			"waitUntil notVisible": browser().waitUntil(&flow.WaitUntilStep{BaseStep: flow.BaseStep{TimeoutMs: 100}, NotVisible: &s}),
+		} {
+			if result.Success {
+				t.Errorf("%s %s: passed, want a failure", name, sel.Describe())
+			}
 		}
 	}
 }
@@ -257,6 +327,36 @@ func TestTapStrategiesANDEveryField(t *testing.T) {
 				if !strings.Contains(s.Value, mark) {
 					t.Errorf("%s: %q lacks %q", c.sel.Describe(), s.Value, mark)
 				}
+			}
+		}
+	}
+}
+
+// assertNotVisible and waitUntil notVisible pass only when the find matched nothing.
+func TestNotVisiblePassesOnlyOnNoMatch(t *testing.T) {
+	const loginScreen = `<hierarchy><node text="Login" bounds="[0,0][100,50]" displayed="true" enabled="true"/></hierarchy>`
+	cases := []struct {
+		name   string
+		source func() (string, error)
+		sel    flow.Selector
+		pass   bool
+	}{
+		{"no match passes", func() (string, error) { return loginScreen, nil }, flow.Selector{Text: "Logout"}, true},
+		{"out-of-range index passes", func() (string, error) { return loginScreen, nil }, flow.Selector{Text: "Login", Index: "3"}, true},
+		{"on-screen element fails", func() (string, error) { return loginScreen, nil }, flow.Selector{Text: "Login"}, false},
+		{"malformed index fails", func() (string, error) { return loginScreen, nil }, flow.Selector{Text: "Login", Index: "first"}, false},
+		{"page-source error fails", func() (string, error) { return "", errors.New("source unavailable") }, flow.Selector{Text: "Login"}, false},
+		{"page-source error on an indexed find fails", func() (string, error) { return "", errors.New("source unavailable") }, flow.Selector{Text: "Login", Index: "1"}, false},
+	}
+	for _, c := range cases {
+		d := New(&mockDeviceLabClient{sourceFunc: c.source}, &core.PlatformInfo{}, &mockShell{})
+		sel := c.sel
+		for name, result := range map[string]*core.CommandResult{
+			"assertNotVisible": d.assertNotVisible(&flow.AssertNotVisibleStep{BaseStep: flow.BaseStep{TimeoutMs: 100}, Selector: sel}),
+			"waitUntil":        d.waitUntil(&flow.WaitUntilStep{BaseStep: flow.BaseStep{TimeoutMs: 100}, NotVisible: &sel}),
+		} {
+			if result.Success != c.pass {
+				t.Errorf("%s: %s success = %v, want %v (%v)", c.name, name, result.Success, c.pass, result.Error)
 			}
 		}
 	}

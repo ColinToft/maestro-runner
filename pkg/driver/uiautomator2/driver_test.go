@@ -26,6 +26,14 @@ func writeJSON(w http.ResponseWriter, data interface{}) {
 	}
 }
 
+// writeNoSuchElement answers as the UIA2 server does when a find matches nothing.
+func writeNoSuchElement(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNotFound)
+	writeJSON(w, map[string]interface{}{
+		"value": map[string]string{"error": "no such element", "message": "An element could not be located"},
+	})
+}
+
 // ============================================================================
 // Mock UIA2Client
 // ============================================================================
@@ -76,7 +84,7 @@ func (m *MockUIA2Client) FindElement(strategy, selector string) (*uiautomator2.E
 	if m.findElementFunc != nil {
 		return m.findElementFunc(strategy, selector)
 	}
-	return nil, errors.New("element not found")
+	return nil, fmt.Errorf("element not found: %w", flow.ErrNoMatch)
 }
 
 func (m *MockUIA2Client) ActiveElement() (*uiautomator2.Element, error) {
@@ -1198,7 +1206,7 @@ func TestInputRandomNoActiveElement(t *testing.T) {
 func TestExecuteAllStepTypes(t *testing.T) {
 	// This test covers the Execute switch statement for all step types
 	// Most will fail because they need findElement, but this covers the switch paths
-	client := &MockUIA2Client{}
+	client := &MockUIA2Client{sourceData: `<hierarchy></hierarchy>`}
 	shell := &MockShellExecutor{}
 	driver := New(client, &core.PlatformInfo{ScreenWidth: 1080, ScreenHeight: 1920}, shell)
 	driver.SetFindTimeout(100)        // 100ms for fast test failure
@@ -1355,9 +1363,13 @@ func setupMockServer(t *testing.T, handlers map[string]func(w http.ResponseWrite
 			return
 		}
 
-		// Default: element not found
+		// Default: a find matches nothing; any other request succeeds.
 		t.Logf("Unhandled request: %s %s", r.Method, r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
+		if r.Method == "POST" && (path == "/element" || path == "/elements") {
+			writeNoSuchElement(w)
+			return
+		}
 		writeJSON(w, map[string]interface{}{
 			"value": map[string]string{"ELEMENT": ""},
 		})
@@ -2086,9 +2098,7 @@ func TestPasteTextNoActiveElement(t *testing.T) {
 			writeJSON(w, map[string]interface{}{"value": "SGVsbG8="})
 		},
 		"GET /element/active": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]interface{}{
-				"value": map[string]string{"ELEMENT": ""},
-			})
+			writeNoSuchElement(w)
 		},
 	})
 	defer server.Close()
@@ -2143,9 +2153,7 @@ func TestScrollUntilVisibleFound(t *testing.T) {
 					"value": map[string]string{"ELEMENT": "elem-scroll"},
 				})
 			} else {
-				writeJSON(w, map[string]interface{}{
-					"value": map[string]string{"ELEMENT": ""},
-				})
+				writeNoSuchElement(w)
 			}
 		},
 		"GET /element/elem-scroll/text": func(w http.ResponseWriter, r *http.Request) {
@@ -2191,9 +2199,7 @@ func TestScrollUntilVisibleFound(t *testing.T) {
 func TestScrollUntilVisibleScrollError(t *testing.T) {
 	server := setupMockServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"POST /element": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]interface{}{
-				"value": map[string]string{"ELEMENT": ""},
-			})
+			writeNoSuchElement(w)
 		},
 		"POST /appium/actions": func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -3135,9 +3141,7 @@ func TestFindElementMultipleStrategies(t *testing.T) {
 					"value": map[string]string{"ELEMENT": "elem-multi"},
 				})
 			} else {
-				writeJSON(w, map[string]interface{}{
-					"value": map[string]string{"ELEMENT": ""},
-				})
+				writeNoSuchElement(w)
 			}
 		},
 		"GET /element/elem-multi/text": func(w http.ResponseWriter, r *http.Request) {

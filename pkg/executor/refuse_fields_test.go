@@ -149,35 +149,40 @@ func TestRefusalNamesTheFileStepAndField(t *testing.T) {
 	}
 }
 
-// A repeat's while: that states only a platform: is a set condition: on
-// another platform its body neither is checked nor runs, and on its own
-// platform the body is checked and runs every iteration.
+// A repeat's while: that states only a platform: is a gate, not a loop
+// condition: on another platform its body neither is checked nor runs; on its
+// own platform the body is checked and runs times: times, once with no times:.
 func TestPlatformOnlyWhileGatesTheBody(t *testing.T) {
 	yes := true
-	repeat := func(platform string, body flow.Step) flow.Step {
-		return &flow.RepeatStep{BaseStep: flow.BaseStep{StepType: flow.StepRepeat}, Times: "2", While: flow.Condition{Platform: platform}, Steps: []flow.Step{body}}
+	repeat := func(platform, times string, body flow.Step) flow.Step {
+		return &flow.RepeatStep{BaseStep: flow.BaseStep{StepType: flow.StepRepeat}, Times: times, While: flow.Condition{Platform: platform}, Steps: []flow.Step{body}}
 	}
 	back := &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}}
 	unread := &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: flow.Selector{ID: "a", Checked: &yes}}
 	cases := []struct {
 		name     string
 		platform string
+		times    string
 		body     flow.Step
 		wantRan  []string
 		refused  bool
 	}{
-		{"another platform: unreadable body neither checked nor run", "Android", unread, nil, false},
-		{"another platform: body does not run", "Android", back, nil, false},
-		{"its platform: unreadable body refused", "iOS", unread, nil, true},
-		{"its platform: body runs every iteration", "iOS", back, []string{"back", "back"}, false},
+		{"another platform: unreadable body neither checked nor run", "Android", "2", unread, nil, false},
+		{"another platform: body does not run", "Android", "2", back, nil, false},
+		{"another platform, no times: body does not run", "Android", "", back, nil, false},
+		{"its platform: unreadable body refused", "iOS", "2", unread, nil, true},
+		{"its platform: body runs every iteration", "iOS", "2", back, []string{"back", "back"}, false},
+		{"its platform, no times: body runs once", "iOS", "", back, []string{"back"}, false},
+		{"its platform as a variable, no times: body runs once", "${PLATFORM}", "", back, []string{"back"}, false},
+		{"another platform as a variable: body does not run", "${OTHER}", "", back, nil, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			var ran []string
 			r := runRefusalFlow(t, refusalDriver(&ran), flow.Flow{
 				SourcePath: "f.yaml",
-				Config:     flow.Config{Name: c.name},
-				Steps:      []flow.Step{repeat(c.platform, c.body)},
+				Config:     flow.Config{Name: c.name, Env: map[string]string{"PLATFORM": "ios", "OTHER": "android"}},
+				Steps:      []flow.Step{repeat(c.platform, c.times, c.body)},
 			})
 			if c.refused != (r.Status == report.StatusFailed && strings.Contains(r.Error, "cannot read")) || (!c.refused && r.Status != report.StatusPassed) {
 				t.Errorf("flow = %v %q, want refused=%v", r.Status, r.Error, c.refused)
@@ -399,5 +404,67 @@ func TestRefusalInsideOnFlowCompleteFailsTheFlow(t *testing.T) {
 	}
 	if strings.Join(ran, ",") != "back" {
 		t.Errorf("ran %v, want only the main step", ran)
+	}
+}
+
+// onFlowComplete runs before the flow ends, whether onFlowStart fails or the steps run.
+func TestOnFlowCompleteRunsBeforeTheFlowEnds(t *testing.T) {
+	for _, startFails := range []bool{false, true} {
+		var order []string
+		driver := &mockDriver{executeFunc: func(step flow.Step) *core.CommandResult {
+			order = append(order, step.Describe())
+			_, isTap := step.(*flow.TapOnStep)
+			return &core.CommandResult{Success: !(isTap && startFails)}
+		}}
+		start := &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: flow.Selector{ID: "start"}}
+		cleanup := &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}}
+		runner := New(driver, RunnerConfig{
+			OutputDir: t.TempDir(), Artifacts: ArtifactNever, Device: report.Device{ID: "test", Platform: "ios"},
+			OnFlowEnd: func(string, bool, int64, string) { order = append(order, "end") },
+		})
+		if _, err := runner.Run(context.Background(), []flow.Flow{{
+			SourcePath: "f.yaml",
+			Config:     flow.Config{Name: "order", OnFlowStart: []flow.Step{start}, OnFlowComplete: []flow.Step{cleanup}},
+		}}); err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+		if got := order[len(order)-2:]; got[0] != cleanup.Describe() || got[1] != "end" {
+			t.Errorf("onFlowStart fails=%v: order %v, want onFlowComplete then end", startFails, order)
+		}
+	}
+}
+
+// A malformed index fails its step at the one gate every expanded step passes, before the driver sees it, condition selectors included.
+func TestAMalformedIndexFailsItsStep(t *testing.T) {
+	tap := func(sel flow.Selector) flow.Step {
+		return &flow.TapOnStep{BaseStep: flow.BaseStep{StepType: flow.StepTapOn}, Selector: sel}
+	}
+	cases := []struct {
+		name string
+		step flow.Step
+	}{
+		{"a literal index", tap(flow.Selector{Text: "Save", Index: "first"})},
+		{"an expanded index", tap(flow.Selector{Text: "Save", Index: "${WHICH}"})},
+		{"an anchor's index", tap(flow.Selector{Text: "Save", Below: &flow.Selector{Text: "Header", Index: "last"}})},
+		{"an assertNotVisible", &flow.AssertNotVisibleStep{BaseStep: flow.BaseStep{StepType: flow.StepAssertNotVisible}, Selector: flow.Selector{Text: "Save", Index: "first"}}},
+		{"a condition's selector", &flow.AssertConditionStep{BaseStep: flow.BaseStep{StepType: flow.StepAssertCondition}, Condition: flow.Condition{NotVisible: &flow.Selector{Text: "Save", Index: "first"}}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var ran []string
+			driver := refusalDriver(&ran)
+			driver.readable = flow.SelectorFieldSet("text", "below", "index")
+			r := runRefusalFlow(t, driver, flow.Flow{
+				SourcePath: "f.yaml",
+				Config:     flow.Config{Name: c.name, Env: map[string]string{"WHICH": "first"}},
+				Steps:      []flow.Step{c.step},
+			})
+			if r.Status != report.StatusFailed || !strings.Contains(r.Error, "is not an integer") {
+				t.Errorf("flow = %v %q, want failed on the index", r.Status, r.Error)
+			}
+			if len(ran) != 0 {
+				t.Errorf("driver ran %v, want nothing", ran)
+			}
+		})
 	}
 }

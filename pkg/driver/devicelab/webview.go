@@ -3,6 +3,7 @@ package devicelab
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -498,8 +499,8 @@ func (m *webViewManager) isWebViewVisible() bool {
 // (Rod browser, ADB forward, local socket file) so the next ensureWebViewConnection
 // call can reconnect cleanly.
 func (m *webViewManager) findWebOnce(sel flow.Selector) (core.Element, error) {
-	if !webReads(sel) {
-		return nil, fmt.Errorf("the web finder reads one field per selector, and %s sets %s", sel.Describe(), strings.Join(flow.SetFields(sel), ", "))
+	if err := webRefusal(sel); err != nil {
+		return nil, err
 	}
 
 	// Browser mode: skip visibility check and page refresh — we're connected
@@ -519,10 +520,10 @@ func (m *webViewManager) findWebOnce(sel flow.Selector) (core.Element, error) {
 				m.cleanup()
 				return nil, errConnectionDead
 			}
-			return nil, fmt.Errorf("webview not visible")
+			return nil, fmt.Errorf("webview visibility unknown, page refresh failed: %w", refreshErr)
 		}
 		if !m.isWebViewVisible() {
-			return nil, fmt.Errorf("webview not visible")
+			return nil, fmt.Errorf("webview not visible: %w", flow.ErrNoMatch)
 		}
 	}
 
@@ -753,32 +754,50 @@ func (m *webViewManager) findFocusedWeb() (core.Element, error) {
 
 // ---- Internal finders (one-shot, no polling) ----
 
-func (m *webViewManager) findByCSS(page *rod.Page, sel flow.Selector) (core.Element, error) {
-	p := page.Sleeper(rod.NotFoundSleeper)
-	elem, err := p.Element(sel.CSS)
+// visibleElement is a finder's answer for elem: an invisible one is a no-match, an unreadable one an error.
+func visibleElement(elem *rod.Element, what string) (core.Element, error) {
+	visible, err := elem.Visible()
 	if err != nil {
-		return nil, fmt.Errorf("CSS '%s' not found: %w", sel.CSS, err)
+		return nil, fmt.Errorf("%s: read visibility: %w", what, err)
 	}
-	visible, _ := elem.Visible()
 	if !visible {
-		return nil, fmt.Errorf("CSS '%s' found but not visible", sel.CSS)
+		return nil, fmt.Errorf("%s found but not visible: %w", what, flow.ErrNoMatch)
 	}
-	info := webElementInfo(elem)
-	return &WebElement{elem: elem, info: info}, nil
+	return &WebElement{elem: elem, info: webElementInfo(elem)}, nil
+}
+
+// queryErr is a CSS query's error: rod's ElementNotFoundError is the one no-match.
+func queryErr(css string, err error) error {
+	var notFound *rod.ElementNotFoundError
+	if errors.As(err, &notFound) {
+		return fmt.Errorf("selector '%s': %w", css, flow.ErrNoMatch)
+	}
+	return fmt.Errorf("selector '%s': %w", css, err)
+}
+
+// jsElement is a JS finder's element: null is a no-match.
+func jsElement(page *rod.Page, obj *proto.RuntimeRemoteObject, what string) (*rod.Element, error) {
+	if obj.Subtype == proto.RuntimeRemoteObjectSubtypeNull {
+		return nil, fmt.Errorf("%s: %w", what, flow.ErrNoMatch)
+	}
+	elem, err := page.ElementFromObject(obj)
+	if err != nil {
+		return nil, fmt.Errorf("%s element from object failed: %w", what, err)
+	}
+	return elem, nil
+}
+
+func (m *webViewManager) findByCSS(page *rod.Page, sel flow.Selector) (core.Element, error) {
+	return m.findByCSSSelector(page, sel.CSS)
 }
 
 func (m *webViewManager) findByCSSSelector(page *rod.Page, css string) (core.Element, error) {
 	p := page.Sleeper(rod.NotFoundSleeper)
 	elem, err := p.Element(css)
 	if err != nil {
-		return nil, fmt.Errorf("selector '%s' not found: %w", css, err)
+		return nil, queryErr(css, err)
 	}
-	visible, _ := elem.Visible()
-	if !visible {
-		return nil, fmt.Errorf("selector '%s' found but not visible", css)
-	}
-	info := webElementInfo(elem)
-	return &WebElement{elem: elem, info: info}, nil
+	return visibleElement(elem, fmt.Sprintf("selector '%s'", css))
 }
 
 func (m *webViewManager) findByID(page *rod.Page, id string) (core.Element, error) {
@@ -794,16 +813,20 @@ func (m *webViewManager) findByID(page *rod.Page, id string) (core.Element, erro
 	for _, css := range selectors {
 		elem, err := p.Element(css)
 		if err != nil {
+			if err := queryErr(css, err); !errors.Is(err, flow.ErrNoMatch) {
+				return nil, err
+			}
 			continue
 		}
-		visible, _ := elem.Visible()
-		if !visible {
-			continue
+		found, err := visibleElement(elem, fmt.Sprintf("selector '%s'", css))
+		if err == nil {
+			return found, nil
 		}
-		info := webElementInfo(elem)
-		return &WebElement{elem: elem, info: info}, nil
+		if !errors.Is(err, flow.ErrNoMatch) {
+			return nil, err
+		}
 	}
-	return nil, fmt.Errorf("element with id '%s' not found", id)
+	return nil, fmt.Errorf("element with id '%s': %w", id, flow.ErrNoMatch)
 }
 
 // axRolePriority defines the priority order for AX tree node roles.
@@ -818,8 +841,12 @@ var axRolePriority = map[string]int{
 func (m *webViewManager) findByText(page *rod.Page, text string) (core.Element, error) {
 	// Single AX tree query (no role filter) — returns all nodes matching the name.
 	// We prioritize by role on the Go side: clickable > input > any.
-	if elem, err := m.findByAXTreePrioritized(page, text); err == nil {
+	elem, err := m.findByAXTreePrioritized(page, text)
+	if err == nil {
 		return elem, nil
+	}
+	if !errors.Is(err, flow.ErrNoMatch) {
+		return nil, err
 	}
 
 	// JS fallback for elements not in AX tree
@@ -863,7 +890,10 @@ func (m *webViewManager) findByAXTreePrioritized(page *rod.Page, text string) (c
 		if err != nil {
 			continue
 		}
-		visible, _ := elem.Visible()
+		visible, err := elem.Visible()
+		if err != nil {
+			return nil, fmt.Errorf("AX node for text '%s': read visibility: %w", text, err)
+		}
 		if !visible {
 			continue
 		}
@@ -886,7 +916,7 @@ func (m *webViewManager) findByAXTreePrioritized(page *rod.Page, text string) (c
 	}
 
 	if len(candidates) == 0 {
-		return nil, fmt.Errorf("no visible AX node for text '%s'", text)
+		return nil, fmt.Errorf("no visible AX node for text '%s': %w", text, flow.ErrNoMatch)
 	}
 
 	// Pick the highest priority (lowest number) candidate
@@ -912,18 +942,13 @@ func (m *webViewManager) findByTextContains(page *rod.Page, text string) (core.E
 	}`
 	obj, err := page.Evaluate(rod.Eval(jsCode, text).ByObject())
 	if err != nil {
-		return nil, fmt.Errorf("textContains '%s' not found: %w", text, err)
+		return nil, fmt.Errorf("textContains '%s' query failed: %w", text, err)
 	}
-	elem, err := page.ElementFromObject(obj)
+	elem, err := jsElement(page, obj, fmt.Sprintf("textContains '%s'", text))
 	if err != nil {
-		return nil, fmt.Errorf("textContains '%s' element from object failed: %w", text, err)
+		return nil, err
 	}
-	visible, _ := elem.Visible()
-	if !visible {
-		return nil, fmt.Errorf("textContains '%s' found but not visible", text)
-	}
-	info := webElementInfo(elem)
-	return &WebElement{elem: elem, info: info}, nil
+	return visibleElement(elem, fmt.Sprintf("textContains '%s'", text))
 }
 
 func (m *webViewManager) findByTextRegex(page *rod.Page, pattern string) (core.Element, error) {
@@ -939,18 +964,13 @@ func (m *webViewManager) findByTextRegex(page *rod.Page, pattern string) (core.E
 	}`
 	obj, err := page.Evaluate(rod.Eval(jsCode, pattern).ByObject())
 	if err != nil {
-		return nil, fmt.Errorf("textRegex '%s' not found: %w", pattern, err)
+		return nil, fmt.Errorf("textRegex '%s' query failed: %w", pattern, err)
 	}
-	elem, err := page.ElementFromObject(obj)
+	elem, err := jsElement(page, obj, fmt.Sprintf("textRegex '%s'", pattern))
 	if err != nil {
-		return nil, fmt.Errorf("textRegex '%s' element from object failed: %w", pattern, err)
+		return nil, err
 	}
-	visible, _ := elem.Visible()
-	if !visible {
-		return nil, fmt.Errorf("textRegex '%s' found but not visible", pattern)
-	}
-	info := webElementInfo(elem)
-	return &WebElement{elem: elem, info: info}, nil
+	return visibleElement(elem, fmt.Sprintf("textRegex '%s'", pattern))
 }
 
 func (m *webViewManager) findByAXTree(page *rod.Page, text, role string) (core.Element, error) {
@@ -985,15 +1005,16 @@ func (m *webViewManager) findByAXTree(page *rod.Page, text, role string) (core.E
 		if err != nil {
 			continue
 		}
-		visible, _ := elem.Visible()
-		if !visible {
-			continue
+		found, err := visibleElement(elem, fmt.Sprintf("AX node for text '%s' role '%s'", text, role))
+		if err == nil {
+			return found, nil
 		}
-		info := webElementInfo(elem)
-		return &WebElement{elem: elem, info: info}, nil
+		if !errors.Is(err, flow.ErrNoMatch) {
+			return nil, err
+		}
 	}
 
-	return nil, fmt.Errorf("no visible AX node for text '%s' role '%s'", text, role)
+	return nil, fmt.Errorf("no visible AX node for text '%s' role '%s': %w", text, role, flow.ErrNoMatch)
 }
 
 func (m *webViewManager) findByJS(page *rod.Page, text string) (core.Element, error) {
@@ -1001,12 +1022,11 @@ func (m *webViewManager) findByJS(page *rod.Page, text string) (core.Element, er
 	if err != nil {
 		return nil, fmt.Errorf("JS findByText failed: %w", err)
 	}
-	elem, err := page.ElementFromObject(obj)
+	elem, err := jsElement(page, obj, fmt.Sprintf("JS findByText '%s'", text))
 	if err != nil {
-		return nil, fmt.Errorf("JS findByText element from object failed: %w", err)
+		return nil, err
 	}
-	info := webElementInfo(elem)
-	return &WebElement{elem: elem, info: info}, nil
+	return &WebElement{elem: elem, info: webElementInfo(elem)}, nil
 }
 
 // cssEscapeID escapes an ID for CSS selector use.

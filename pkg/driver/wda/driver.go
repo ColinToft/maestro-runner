@@ -3,6 +3,7 @@ package wda
 import (
 	"os"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -748,7 +749,8 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*core.ElementInfo, error) {
 	// The WDA query stays as fallback either way — system alerts
 	// (springboard) are visible to it but absent from the app's /source.
 	if d.pageSourceFirst() {
-		if info, err := d.findElementByPageSourceOnce(sel); err == nil {
+		info, psErr := d.findElementByPageSourceOnce(sel)
+		if psErr == nil {
 			return info, nil
 		}
 		info, err := d.findElementByWDA(sel)
@@ -759,7 +761,7 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*core.ElementInfo, error) {
 			// Bounds-override match that the page source does not back up:
 			// almost certainly a stale frame for a dismissed-but-mounted
 			// view (see corroboration rationale below).
-			return nil, fmt.Errorf("element matched only via stale-bounds override and is absent from page source")
+			return nil, staleOverrideError(psErr)
 		}
 		return info, nil
 	}
@@ -780,10 +782,11 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*core.ElementInfo, error) {
 		// The page source is authoritative for those views (dismissed
 		// sheets drop out of /source entirely): corroborate before
 		// reporting the element visible.
-		if psInfo, psErr := d.findElementByPageSourceOnce(sel); psErr == nil {
+		psInfo, psErr := d.findElementByPageSourceOnce(sel)
+		if psErr == nil {
 			return psInfo, nil
 		}
-		return nil, fmt.Errorf("element matched only via stale-bounds override and is absent from page source")
+		return nil, staleOverrideError(psErr)
 	}
 
 	if info, err := d.findElementByPageSourceOnce(sel); err == nil {
@@ -792,6 +795,14 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*core.ElementInfo, error) {
 	} else {
 		return nil, err
 	}
+}
+
+// staleOverrideError is the answer for a stale-bounds override match: absent only when the page source found no match.
+func staleOverrideError(psErr error) error {
+	if errors.Is(psErr, flow.ErrNoMatch) {
+		return fmt.Errorf("element matched only via stale-bounds override and is absent from page source: %w", psErr)
+	}
+	return psErr
 }
 
 // findElementQuick finds an element without polling (single attempt).
@@ -888,12 +899,12 @@ func (d *Driver) findElementByWDA(sel flow.Selector) (*core.ElementInfo, error) 
 		query := fmt.Sprintf("**/XCUIElementTypeAny[`name %s '%s' AND (label CONTAINS[c] '%s' OR value CONTAINS[c] '%s')%s`]",
 			idOp, sel.ID, sel.Text, sel.Text, stateFilter)
 		elemID, err := d.client.FindElement("class chain", query)
-		if err == nil && elemID != "" {
-			return d.getElementInfo(elemID)
+		if err != nil {
+			// No single-field fallback: the page-source path (which ANDs
+			// correctly and handles regex text) is the caller's next step.
+			return nil, err
 		}
-		// No single-field fallback: the page-source path (which ANDs
-		// correctly and handles regex text) is the caller's next step.
-		return nil, fmt.Errorf("element not found via WDA")
+		return d.getElementInfo(elemID)
 	}
 
 	// Try class chain for accessibility ID
@@ -905,8 +916,11 @@ func (d *Driver) findElementByWDA(sel flow.Selector) (*core.ElementInfo, error) 
 		}
 		query := fmt.Sprintf("**/XCUIElementTypeAny[`name %s '%s'%s`]", op, sel.ID, stateFilter)
 		elemID, err := d.client.FindElement("class chain", query)
-		if err == nil && elemID != "" {
+		if err == nil {
 			return d.getElementInfo(elemID)
+		}
+		if !errors.Is(err, flow.ErrNoMatch) {
+			return nil, err
 		}
 	}
 
@@ -916,12 +930,14 @@ func (d *Driver) findElementByWDA(sel flow.Selector) (*core.ElementInfo, error) 
 		predicateBase := fmt.Sprintf("label CONTAINS[c] '%s' OR name CONTAINS[c] '%s' OR value CONTAINS[c] '%s'",
 			sel.Text, sel.Text, sel.Text)
 		predicate := "(" + predicateBase + ")" + stateFilter
-		if elemID, err := d.client.FindElement("predicate string", predicate); err == nil && elemID != "" {
-			return d.getElementInfo(elemID)
+		elemID, err := d.client.FindElement("predicate string", predicate)
+		if err != nil {
+			return nil, err
 		}
+		return d.getElementInfo(elemID)
 	}
 
-	return nil, fmt.Errorf("element not found via WDA")
+	return nil, fmt.Errorf("element not found via WDA: %w", flow.ErrNoMatch)
 }
 
 // getElementInfo gets element info from WDA element ID.
@@ -974,7 +990,7 @@ func (d *Driver) getElementInfo(elemID string) (*core.ElementInfo, error) {
 	// the query matched it (a sheet closing mid-poll). Reporting it found
 	// made `notVisible` wait out its deadline on a vanished element.
 	for _, err := range []error{dispErr, rectErr, textErr, nameErr} {
-		if isElementGone(err) {
+		if errors.Is(err, flow.ErrNoMatch) {
 			return nil, fmt.Errorf("element left the tree after it matched: %w", err)
 		}
 	}
@@ -1001,7 +1017,7 @@ func (d *Driver) getElementInfo(elemID string) (*core.ElementInfo, error) {
 			return nil, fmt.Errorf("element exists but is not visible on screen (screen size unavailable)")
 		}
 		if info.Bounds.VisiblePercentage(screenW, screenH) < 0.1 {
-			return nil, fmt.Errorf("element exists but is not visible on screen (bounds outside viewport)")
+			return nil, fmt.Errorf("element exists but is not visible on screen (bounds outside viewport): %w", flow.ErrNoMatch)
 		}
 		info.MatchNote = fmt.Sprintf(
 			"XCUITest displayed=false but bounds (%d,%d %dx%d) within viewport %dx%d — proceeding",
@@ -1034,7 +1050,10 @@ func (d *Driver) existsInFullTree(sel flow.Selector) (bool, error) {
 	}
 	// NB: no FilterOutOfBounds — we want the whole tree.
 	_, err = flow.Resolve(pageTree(allElements), sel)
-	return err == nil, nil
+	if errors.Is(err, flow.ErrNoMatch) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (d *Driver) findElementByPageSourceOnce(sel flow.Selector) (*core.ElementInfo, error) {

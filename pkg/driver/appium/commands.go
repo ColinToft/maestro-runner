@@ -2,6 +2,7 @@ package appium
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -455,12 +456,16 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 	pollInterval := 500 * time.Millisecond
 
 	for {
-		info, err := d.findElementOnce(step.Selector)
-		if err != nil || info == nil {
+		// Only a find that matched nothing is absence; any other error is no evidence and fails at the deadline.
+		_, err := d.findElementOnce(step.Selector)
+		if errors.Is(err, flow.ErrNoMatch) {
 			return successResult(fmt.Sprintf("Element is not visible: %s", step.Selector.Describe()), nil)
 		}
 
 		if time.Now().After(deadline) {
+			if err != nil {
+				return errorResult(err, fmt.Sprintf("Could not check that the element is not visible: %s", step.Selector.Describe()))
+			}
 			return errorResult(fmt.Errorf("element is visible when it should not be"), fmt.Sprintf("Element should not be visible: %s", step.Selector.Describe()))
 		}
 
@@ -785,6 +790,7 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 		selector = step.NotVisible
 	}
 
+	var lastErr error
 	for {
 		select {
 		case <-ctx.Done():
@@ -793,6 +799,9 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 					context.DeadlineExceeded,
 					fmt.Sprintf("Element '%s' not visible within %v", selector.Describe(), timeout),
 				)
+			}
+			if lastErr != nil {
+				return errorResult(lastErr, fmt.Sprintf("Could not check that element '%s' is gone within %v", selector.Describe(), timeout))
 			}
 			return errorResult(
 				context.DeadlineExceeded,
@@ -805,10 +814,11 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 					return successResult("Element is now visible", info)
 				}
 			} else {
-				info, err := d.findElementOnce(*step.NotVisible)
-				if err != nil || info == nil {
+				_, err := d.findElementOnce(*step.NotVisible)
+				if errors.Is(err, flow.ErrNoMatch) {
 					return successResult("Element is no longer visible", nil)
 				}
+				lastErr = err
 			}
 			// HTTP round-trip (~100ms) is natural rate limit, no sleep needed
 		}

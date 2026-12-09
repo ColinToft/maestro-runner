@@ -2,6 +2,7 @@ package wda
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -1599,6 +1600,7 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 		selector = step.NotVisible
 	}
 
+	var readErr error
 	for {
 		select {
 		case <-ctx.Done():
@@ -1608,6 +1610,9 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 					context.DeadlineExceeded,
 					fmt.Sprintf("Element '%s' not visible within %v", selector.Describe(), timeout),
 				)
+			}
+			if readErr != nil {
+				return errorResult(readErr, fmt.Sprintf("Could not read whether '%s' is gone: %v", selector.Describe(), readErr))
 			}
 			return errorResult(
 				context.DeadlineExceeded,
@@ -1622,10 +1627,12 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 				}
 			} else {
 				// Single attempt for not visible check
-				info, err := d.findElementOnce(*step.NotVisible)
-				if err != nil || info == nil {
+				// Only a find that matched nothing is absence; any other error keeps polling.
+				_, err := d.findElementOnce(*step.NotVisible)
+				if errors.Is(err, flow.ErrNoMatch) {
 					return successResult("Element became not visible", nil)
 				}
+				readErr = err
 			}
 			// HTTP round-trip (~100ms) is natural rate limit, no sleep needed
 		}

@@ -331,7 +331,7 @@ func (d *Driver) findElement(sel flow.Selector, timeout time.Duration) (*core.El
 			if err != nil {
 				return nil, err
 			}
-			return nil, fmt.Errorf("element not found: %s", sel.Describe())
+			return nil, fmt.Errorf("element %s: %w", sel.Describe(), flow.ErrNoMatch)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -520,7 +520,7 @@ func (d *Driver) findElementForTap(sel flow.Selector, timeout time.Duration) (*c
 			if err != nil {
 				return nil, fmt.Errorf("element not found: %s: %w", sel.Describe(), err)
 			}
-			return nil, fmt.Errorf("element not found: %s", sel.Describe())
+			return nil, fmt.Errorf("element %s: %w", sel.Describe(), flow.ErrNoMatch)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -575,8 +575,7 @@ func (d *Driver) findElementForTapDirect(sel flow.Selector) (*core.ElementInfo, 
 		if err == nil {
 			return info, nil
 		}
-		// Still not found - return error to trigger retry
-		return nil, fmt.Errorf("element with text '%s' not found", sel.Text)
+		return nil, fmt.Errorf("element with text '%s': %w", sel.Text, err)
 	}
 
 	// Step 3: Text exists but not clickable → use page source with parent lookup

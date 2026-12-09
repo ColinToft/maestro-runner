@@ -1870,7 +1870,7 @@ func TestDoubleTapOn_Success(t *testing.T) {
 
 func TestDoubleTapOn_NotFound(t *testing.T) {
 	client := &scriptedClickClient{scriptedClient: &scriptedClient{trackingClient: newTrackingClient()}}
-	client.findElementErr = errors.New("not found")
+	client.findElementErr = fmt.Errorf("not found: %w", flow.ErrNoMatch)
 	driver := New(client, &core.PlatformInfo{}, &mockShell{})
 	step := &flow.DoubleTapOnStep{
 		Selector: flow.Selector{ID: "missing"},
@@ -1940,7 +1940,7 @@ func TestAssertVisible_Success(t *testing.T) {
 
 func TestAssertVisible_NotFound(t *testing.T) {
 	client := &scriptedClient{trackingClient: newTrackingClient()}
-	client.findElementErr = errors.New("not found")
+	client.findElementErr = fmt.Errorf("not found: %w", flow.ErrNoMatch)
 	driver := New(client, &core.PlatformInfo{}, &mockShell{})
 	step := &flow.AssertVisibleStep{
 		Selector: flow.Selector{ID: "missing"},
@@ -2050,7 +2050,7 @@ func TestEraseText_DefaultCharacters(t *testing.T) {
 
 func TestAssertNotVisible_ElementMissing(t *testing.T) {
 	client := &scriptedClient{trackingClient: newTrackingClient()}
-	client.findElementErr = errors.New("not found")
+	client.findElementErr = fmt.Errorf("not found: %w", flow.ErrNoMatch)
 	driver := New(client, &core.PlatformInfo{}, &mockShell{})
 	res := driver.assertNotVisible(&flow.AssertNotVisibleStep{
 		Selector: flow.Selector{ID: "missing"},
@@ -2298,7 +2298,7 @@ func TestCopyTextFrom_Success(t *testing.T) {
 
 func TestCopyTextFrom_NotFound(t *testing.T) {
 	client := &scriptedClient{trackingClient: newTrackingClient()}
-	client.findElementErr = errors.New("not found")
+	client.findElementErr = fmt.Errorf("not found: %w", flow.ErrNoMatch)
 	driver := New(client, &core.PlatformInfo{}, &mockShell{})
 	res := driver.copyTextFrom(&flow.CopyTextFromStep{
 		Selector: flow.Selector{ID: "x"},
@@ -2332,7 +2332,7 @@ func TestWaitUntil_Visible_Success(t *testing.T) {
 
 func TestWaitUntil_NotVisible_Success(t *testing.T) {
 	client := &scriptedClient{trackingClient: newTrackingClient()}
-	client.findElementErr = errors.New("not found")
+	client.findElementErr = fmt.Errorf("not found: %w", flow.ErrNoMatch)
 	driver := New(client, &core.PlatformInfo{}, &mockShell{})
 
 	sel := flow.Selector{ID: "el"}
@@ -2347,7 +2347,7 @@ func TestWaitUntil_NotVisible_Success(t *testing.T) {
 
 func TestWaitUntil_Visible_Timeout(t *testing.T) {
 	client := &scriptedClient{trackingClient: newTrackingClient()}
-	client.findElementErr = errors.New("not found")
+	client.findElementErr = fmt.Errorf("not found: %w", flow.ErrNoMatch)
 	driver := New(client, &core.PlatformInfo{}, &mockShell{})
 
 	sel := flow.Selector{ID: "el"}

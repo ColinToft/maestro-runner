@@ -1,7 +1,6 @@
 package uiautomator2
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1199,9 +1198,7 @@ func TestAssertNotVisibleElementNotFound(t *testing.T) {
 	server := setupMockServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"POST /element": func(w http.ResponseWriter, r *http.Request) {
 			// Return empty element ID to simulate not found
-			writeJSON(w, map[string]interface{}{
-				"value": map[string]string{"ELEMENT": ""},
-			})
+			writeNoSuchElement(w)
 		},
 		"GET /source": func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, map[string]interface{}{
@@ -1269,9 +1266,7 @@ func TestAssertNotVisibleDefaultTimeout(t *testing.T) {
 	// Element not found - should succeed quickly regardless of timeout
 	server := setupMockServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"POST /element": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]interface{}{
-				"value": map[string]string{"ELEMENT": ""},
-			})
+			writeNoSuchElement(w)
 		},
 		"GET /source": func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, map[string]interface{}{
@@ -1445,9 +1440,7 @@ func TestCopyTextFromContentDescFallback(t *testing.T) {
 func TestCopyTextFromElementNotFound(t *testing.T) {
 	server := setupMockServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"POST /element": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]interface{}{
-				"value": map[string]string{"ELEMENT": ""},
-			})
+			writeNoSuchElement(w)
 		},
 		"GET /source": func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, map[string]interface{}{
@@ -2972,9 +2965,7 @@ func TestWaitUntilVisibleFound(t *testing.T) {
 func TestWaitUntilVisibleTimeout(t *testing.T) {
 	server := setupMockServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"POST /element": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]interface{}{
-				"value": map[string]string{"ELEMENT": ""},
-			})
+			writeNoSuchElement(w)
 		},
 		"GET /source": func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, map[string]interface{}{
@@ -3005,9 +2996,7 @@ func TestWaitUntilVisibleTimeout(t *testing.T) {
 func TestWaitUntilNotVisibleAlreadyGone(t *testing.T) {
 	server := setupMockServer(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"POST /element": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]interface{}{
-				"value": map[string]string{"ELEMENT": ""},
-			})
+			writeNoSuchElement(w)
 		},
 		"GET /source": func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, map[string]interface{}{
@@ -3113,9 +3102,7 @@ func TestWaitUntilVisibleAppearsAfterDelay(t *testing.T) {
 			count := atomic.AddInt64(&callCount, 1)
 			if count < 3 {
 				// Not found on first few calls
-				writeJSON(w, map[string]interface{}{
-					"value": map[string]string{"ELEMENT": ""},
-				})
+				writeNoSuchElement(w)
 			} else {
 				// Found after a few attempts
 				writeJSON(w, map[string]interface{}{
@@ -4185,30 +4172,6 @@ func TestIsElementOnScreen(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := isElementOnScreen(&core.ElementInfo{Bounds: tt.bounds}, 1080, 2400); got != tt.want {
 				t.Errorf("isElementOnScreen(%v) = %v, want %v", tt.bounds, got, tt.want)
-			}
-		})
-	}
-}
-
-// TestIsElementNotFoundError_UIA covers the allowlist of expected lookup
-// failures vs real infrastructure errors.
-func TestIsElementNotFoundError_UIA(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"context deadline", context.DeadlineExceeded, true},
-		{"wrapped deadline", fmt.Errorf("element 'x' not found: %w", context.DeadlineExceeded), true},
-		{"element not found", errors.New("element not found"), true},
-		{"no such element", errors.New("no such element: foo"), true},
-		{"connection refused", errors.New("dial tcp: connection refused"), false},
-		{"http 500", errors.New("server returned 500"), false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := isElementNotFoundError(tt.err); got != tt.want {
-				t.Errorf("isElementNotFoundError(%q) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
 	}

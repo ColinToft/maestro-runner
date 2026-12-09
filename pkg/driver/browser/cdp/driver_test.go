@@ -2130,8 +2130,8 @@ func TestFindByAXTreeHiddenElement(t *testing.T) {
 
 	// The AX tree reports the button disabled, so enabled=true matches nothing.
 	tr := true
-	if _, _, err := d.findElementOnce(flow.Selector{Text: "Only Disabled", Enabled: &tr}); !errors.Is(err, errNotFound) {
-		t.Errorf("enabled=true on a disabled button: err = %v, want errNotFound", err)
+	if _, _, err := d.findElementOnce(flow.Selector{Text: "Only Disabled", Enabled: &tr}); !errors.Is(err, flow.ErrNoMatch) {
+		t.Errorf("enabled=true on a disabled button: err = %v, want flow.ErrNoMatch", err)
 	}
 }
 
@@ -2416,8 +2416,8 @@ func TestAssertVisibleNotFound(t *testing.T) {
 	}
 }
 
-// A selector no element matches whole reports errNotFound, whichever search answers.
-func TestFinderReportsNoMatchAsErrNotFound(t *testing.T) {
+// A selector no element matches whole reports flow.ErrNoMatch, whichever search answers.
+func TestFinderReportsNoMatchAsErrNoMatch(t *testing.T) {
 	ts := newTestServer()
 	defer ts.Close()
 
@@ -2438,8 +2438,66 @@ func TestFinderReportsNoMatchAsErrNotFound(t *testing.T) {
 		{TextRegex: `Click Me`, Enabled: &fa},
 		{CSS: "#btn", Nth: 1},
 	} {
-		if _, _, err := d.findElementOnce(sel); !errors.Is(err, errNotFound) {
-			t.Errorf("%s: err = %v, want errNotFound", sel.Describe(), err)
+		if _, _, err := d.findElementOnce(sel); !errors.Is(err, flow.ErrNoMatch) {
+			t.Errorf("%s: err = %v, want flow.ErrNoMatch", sel.Describe(), err)
+		}
+	}
+}
+
+// An index that is no integer is its own error, never ErrNoMatch, whether or not the element is on screen.
+func TestFinderReportsMalformedIndexApartFromNoMatch(t *testing.T) {
+	ts := newTestServer()
+	defer ts.Close()
+
+	d := newTestDriver(t, ts.URL)
+	defer d.Close()
+
+	for _, sel := range []flow.Selector{
+		{Text: "Click Me", Index: "first"},
+		{Text: "ZZZZZ_NONEXISTENT_TEXT_99999", Index: "first"},
+		{CSS: "#btn", Index: "1.5"},
+	} {
+		if _, _, err := d.findElementOnce(sel); err == nil || errors.Is(err, flow.ErrNoMatch) {
+			t.Errorf("%s: err = %v, want a malformed-index error", sel.Describe(), err)
+		}
+		res := d.Execute(&flow.AssertNotVisibleStep{Selector: sel, BaseStep: flow.BaseStep{TimeoutMs: 300}})
+		if res.Success {
+			t.Errorf("%s: assertNotVisible passed on a malformed index", sel.Describe())
+		}
+	}
+}
+
+// Text ranking is case-insensitive like the in-page finders, so an element findAllByText admits is ranked, not dropped.
+func TestTextRankAdmitsWhatTheIndexedFinderAdmits(t *testing.T) {
+	ts := newTestServer()
+	defer ts.Close()
+
+	d := newTestDriver(t, ts.URL)
+	defer d.Close()
+
+	for _, text := range []string{"Click Me", "click me", "CLICK ME"} {
+		if _, _, err := d.findElementOnce(flow.Selector{Text: text, Index: "-1"}); err != nil {
+			t.Errorf("text %q index -1: %v", text, err)
+		}
+	}
+}
+
+// stringTier matches case-insensitively: exact before substring, either on the accessible name or the trimmed content.
+func TestStringTierIsCaseInsensitive(t *testing.T) {
+	for _, c := range []struct {
+		want, name, content string
+		tier                int
+	}{
+		{"Submit", "Submit", "", 0},
+		{"submit", "Submit", "", 0},
+		{"SUBMIT", "submit", "", 0},
+		{"submit", "", "  Submit\n", 0},
+		{"sub", "Submit", "", 1},
+		{"SUB", "", "Submit form", 1},
+		{"submit", "Cancel", "Cancel", -1},
+	} {
+		if got := stringTier(c.want, c.name, c.content); got != c.tier {
+			t.Errorf("stringTier(%q, %q, %q) = %d, want %d", c.want, c.name, c.content, got, c.tier)
 		}
 	}
 }

@@ -176,7 +176,7 @@ func TestFindErrorFailsAssertNotVisible(t *testing.T) {
 		if result.Success != c.wantPass {
 			t.Errorf("%s: assertNotVisible success = %v (%s), want %v", c.name, result.Success, result.Message, c.wantPass)
 		}
-		if _, _, err := d.findElementOnce(c.sel); !c.wantPass && (err == nil || errors.Is(err, errNotFound)) {
+		if _, _, err := d.findElementOnce(c.sel); !c.wantPass && (err == nil || errors.Is(err, flow.ErrNoMatch)) {
 			t.Errorf("%s: findElementOnce err = %v, want a read error", c.name, err)
 		}
 	}
