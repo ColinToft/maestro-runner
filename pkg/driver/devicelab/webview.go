@@ -498,6 +498,10 @@ func (m *webViewManager) isWebViewVisible() bool {
 // (Rod browser, ADB forward, local socket file) so the next ensureWebViewConnection
 // call can reconnect cleanly.
 func (m *webViewManager) findWebOnce(sel flow.Selector) (core.Element, error) {
+	if !webReads(sel) {
+		return nil, fmt.Errorf("the web finder reads one field per selector, and %s sets %s", sel.Describe(), strings.Join(flow.SetFields(sel), ", "))
+	}
+
 	// Browser mode: skip visibility check and page refresh — we're connected
 	// directly at the page level and Chrome's visibilityState may report "hidden"
 	// even when the page is visible (background tab issue).

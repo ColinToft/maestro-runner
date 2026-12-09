@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -650,23 +649,9 @@ var readableFields = flow.SelectorFieldSet(
 	"name", "testId", "textRegex", "nth", "index",
 )
 
-// mainFields are the fields findElementOnce picks one of, in its order.
-var mainFields = []string{
-	"css", "testId", "name", "placeholder", "href", "alt", "title", "role", "id", "text", "textContains", "textRegex",
-}
-
-// UnreadableFields implements core.Driver: fields outside readableFields, and
-// every main field but the one the finder picks (role also reads text).
+// UnreadableFields implements core.Driver: any field outside readableFields, in any combination.
 func (d *Driver) UnreadableFields(sel flow.Selector) []string {
-	main := flow.FirstSet(sel, mainFields)
-	var unread []string
-	for _, name := range flow.SetFields(sel) {
-		picked := name == main || (main == "role" && name == "text")
-		if !readableFields[name] || (slices.Contains(mainFields, name) && !picked) {
-			unread = append(unread, name)
-		}
-	}
-	return unread
+	return flow.FieldsOutside(sel, readableFields)
 }
 
 // GetPlatformInfo returns platform information.

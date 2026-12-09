@@ -1176,15 +1176,6 @@ func TestUnsupportedFieldsError(t *testing.T) {
 	}
 }
 
-// An index may be non-zero unless it is empty or a literal zero; a variable may be anything.
-func TestIndexMayBeNonZero(t *testing.T) {
-	for index, want := range map[string]bool{"": false, "0": false, "00": false, "1": true, "-1": true, "${i}": true, "x": true} {
-		if got := (&Selector{Index: index}).IndexMayBeNonZero(); got != want {
-			t.Errorf("IndexMayBeNonZero(%q) = %v, want %v", index, got, want)
-		}
-	}
-}
-
 // The native relative resolvers apply one anchor, the first in their order,
 // and read states only when text, id or size picks the candidates.
 func TestRelativeResolverIgnores(t *testing.T) {

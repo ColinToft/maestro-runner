@@ -233,12 +233,6 @@ func (s *Selector) HasNonZeroIndex() bool {
 	return err == nil && idx != 0
 }
 
-// IndexMayBeNonZero reports whether the index as written may be non-zero once expanded: anything but empty or a literal zero.
-func (s *Selector) IndexMayBeNonZero() bool {
-	idx, err := strconv.Atoi(s.Index)
-	return s.Index != "" && (err != nil || idx != 0)
-}
-
 // EffectiveNth returns the integer index to use when picking among multiple
 // matches, unifying the mobile-style `index` (string) and web-style `nth`
 // (int) selectors. When both are set, `nth` wins (it's already typed and was
@@ -405,11 +399,11 @@ func FieldsOutside(sel Selector, readable map[string]bool) []string {
 	return outside
 }
 
-// relativeAnchorFields are the anchors the native relative resolvers pick one of, in their order.
+// relativeAnchorFields are the anchors appium's relative resolver picks one of, in their order.
 var relativeAnchorFields = []string{"below", "above", "leftOf", "rightOf", "childOf", "containsChild", "insideOf"}
 
-// RelativeResolverIgnores returns the fields of a relative sel that the native
-// page-source resolvers ignore: every anchor but the one they pick, and the
+// RelativeResolverIgnores returns the fields of a relative sel that appium's
+// page-source resolver ignores: every anchor but the one they pick, and the
 // states when no text, id or size picks the candidates.
 func RelativeResolverIgnores(sel Selector) []string {
 	if !sel.HasRelativeSelector() {

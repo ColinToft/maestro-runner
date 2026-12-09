@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -2443,39 +2444,23 @@ func TestTravel_ShellError(t *testing.T) {
 }
 
 // =============================================================================
-// getRelativeFilter / applyRelativeFilter
+// relativeAnchors / applyRelativeFilter
 // =============================================================================
 
-func TestGetRelativeFilter(t *testing.T) {
+// relativeAnchors lists every relative selector a selector sets, each with its filter.
+func TestRelativeAnchors(t *testing.T) {
 	anchor := &flow.Selector{Text: "anchor"}
-	cases := []struct {
-		name string
-		sel  flow.Selector
-		want relativeFilterType
-	}{
-		{"below", flow.Selector{Below: anchor}, filterBelow},
-		{"above", flow.Selector{Above: anchor}, filterAbove},
-		{"leftOf", flow.Selector{LeftOf: anchor}, filterLeftOf},
-		{"rightOf", flow.Selector{RightOf: anchor}, filterRightOf},
-		{"childOf", flow.Selector{ChildOf: anchor}, filterChildOf},
-		{"containsChild", flow.Selector{ContainsChild: anchor}, filterContainsChild},
-		{"insideOf", flow.Selector{InsideOf: anchor}, filterInsideOf},
-		{"none", flow.Selector{}, filterNone},
+	all := flow.Selector{Below: anchor, Above: anchor, LeftOf: anchor, RightOf: anchor, ChildOf: anchor, ContainsChild: anchor, InsideOf: anchor}
+	var got []relativeFilterType
+	for _, a := range relativeAnchors(all) {
+		got = append(got, a.filter)
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got, ft := getRelativeFilter(c.sel)
-			if ft != c.want {
-				t.Errorf("filter type: got %v, want %v", ft, c.want)
-			}
-			if c.want == filterNone {
-				if got != nil {
-					t.Errorf("expected nil selector for none, got %+v", got)
-				}
-			} else if got == nil {
-				t.Errorf("expected non-nil anchor selector for %s", c.name)
-			}
-		})
+	want := []relativeFilterType{filterBelow, filterAbove, filterLeftOf, filterRightOf, filterChildOf, filterContainsChild, filterInsideOf}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("relativeAnchors = %v, want %v", got, want)
+	}
+	if got := relativeAnchors(flow.Selector{}); got != nil {
+		t.Errorf("relativeAnchors without a relative selector = %v, want none", got)
 	}
 }
 
@@ -2496,7 +2481,6 @@ func TestApplyRelativeFilter(t *testing.T) {
 		{filterChildOf, 0},
 		{filterContainsChild, 0},
 		{filterInsideOf, 0},
-		{filterNone, 2},          // default returns input unchanged
 	}
 	for _, c := range cases {
 		got := applyRelativeFilter(elems, anchor, c.ft)

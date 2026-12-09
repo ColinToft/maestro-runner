@@ -7,7 +7,6 @@ package devicelab
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -521,42 +520,32 @@ func (d *Driver) GetState() *core.StateSnapshot {
 	return state
 }
 
-// readableFields are the fields the page source reads on a selector with no main field; it reads checked as selected.
+// readableFields are the fields the native finders read, in any combination.
 var readableFields = flow.SelectorFieldSet(
-	"width", "height", "tolerance", "enabled", "selected", "focused", "index",
+	"id", "text", "css", "width", "height", "tolerance", "enabled", "selected", "checked", "focused", "index",
 	"childOf", "below", "above", "leftOf", "rightOf",
 	"containsChild", "containsDescendants", "insideOf",
 )
 
-// webMainFields are the fields the WebView finder picks one of, in its order.
-var webMainFields = []string{
+// webFields are the fields findWebOnce reads, one per selector.
+var webFields = flow.SelectorFieldSet(
 	"css", "testId", "name", "placeholder", "href", "alt", "title", "role", "id", "text", "textContains", "textRegex",
+)
+
+// webReads reports whether findWebOnce reads every field sel sets: exactly one of webFields.
+func webReads(sel flow.Selector) bool {
+	set := flow.SetFields(sel)
+	return len(set) == 1 && webFields[set[0]]
 }
 
-// UnreadableFields implements core.Driver: beside a main field every other
-// field is unread, since findWebOnce, which reads only the main field it
-// picks, may answer any such selector (a relative one natively only through
-// inputText's re-find); without one, fields outside readableFields and what
-// flow.RelativeResolverIgnores names.
+// UnreadableFields implements core.Driver: none when findWebOnce reads the
+// whole selector, else the fields outside readableFields; browser mode, known
+// only once connected, refuses the rest in findWebOnce.
 func (d *Driver) UnreadableFields(sel flow.Selector) []string {
-	main := flow.FirstSet(sel, webMainFields)
-	if main == "" {
-		relative := flow.RelativeResolverIgnores(sel)
-		var unread []string
-		for _, name := range flow.SetFields(sel) {
-			if !readableFields[name] || slices.Contains(relative, name) {
-				unread = append(unread, name)
-			}
-		}
-		return unread
+	if webReads(sel) {
+		return nil
 	}
-	var unread []string
-	for _, name := range flow.SetFields(sel) {
-		if name != main {
-			unread = append(unread, name)
-		}
-	}
-	return unread
+	return flow.FieldsOutside(sel, readableFields)
 }
 
 // GetPlatformInfo returns device/platform information.
@@ -839,9 +828,8 @@ func (d *Driver) findElementForTap(sel flow.Selector, optional bool, stepTimeout
 		return d.findElementWithOptions(sel, optional, stepTimeoutMs, false, false)
 	}
 
-	// For text-based selectors: use UiAutomator only (no page source fallback)
-	// Non-clickable strategies first, then clickable fallback
-	if sel.Text != "" {
+	// Text alone uses UiAutomator only, whose clickable strategies read no css or size.
+	if sel.Text != "" && sel.CSS == "" && sel.Width == 0 && sel.Height == 0 {
 		timeout := d.calculateTimeout(optional, stepTimeoutMs)
 		ctx, cancel := context.WithTimeout(d.parentContext(), timeout)
 		defer cancel()
@@ -1237,8 +1225,7 @@ func (d *Driver) tryFindElement(strategies []LocatorStrategy) (*uiautomator2.Ele
 type relativeFilterType int
 
 const (
-	filterNone relativeFilterType = iota
-	filterBelow
+	filterBelow relativeFilterType = iota
 	filterAbove
 	filterLeftOf
 	filterRightOf
@@ -1247,26 +1234,24 @@ const (
 	filterInsideOf
 )
 
-// getRelativeFilter returns the anchor selector and filter type from a selector
-func getRelativeFilter(sel flow.Selector) (*flow.Selector, relativeFilterType) {
-	switch {
-	case sel.Below != nil:
-		return sel.Below, filterBelow
-	case sel.Above != nil:
-		return sel.Above, filterAbove
-	case sel.LeftOf != nil:
-		return sel.LeftOf, filterLeftOf
-	case sel.RightOf != nil:
-		return sel.RightOf, filterRightOf
-	case sel.ChildOf != nil:
-		return sel.ChildOf, filterChildOf
-	case sel.ContainsChild != nil:
-		return sel.ContainsChild, filterContainsChild
-	case sel.InsideOf != nil:
-		return sel.InsideOf, filterInsideOf
-	default:
-		return nil, filterNone
+// relativeAnchor is one relative selector and the filter it applies.
+type relativeAnchor struct {
+	sel    *flow.Selector
+	filter relativeFilterType
+}
+
+// relativeAnchors returns every relative selector sel sets; each one filters the candidates.
+func relativeAnchors(sel flow.Selector) []relativeAnchor {
+	var anchors []relativeAnchor
+	for _, a := range []relativeAnchor{
+		{sel.Below, filterBelow}, {sel.Above, filterAbove}, {sel.LeftOf, filterLeftOf}, {sel.RightOf, filterRightOf},
+		{sel.ChildOf, filterChildOf}, {sel.ContainsChild, filterContainsChild}, {sel.InsideOf, filterInsideOf},
+	} {
+		if a.sel != nil {
+			anchors = append(anchors, a)
+		}
 	}
+	return anchors
 }
 
 // applyRelativeFilter applies the appropriate position filter based on filter type
@@ -1287,7 +1272,7 @@ func applyRelativeFilter(candidates []*ParsedElement, anchor *ParsedElement, fil
 	case filterInsideOf:
 		return FilterInsideOf(candidates, anchor)
 	default:
-		return candidates
+		panic(fmt.Sprintf("devicelab: unknown relative filter %d", filterType))
 	}
 }
 
@@ -1323,20 +1308,6 @@ func (d *Driver) findElementRelativeOnce(sel flow.Selector) (*uiautomator2.Eleme
 
 // resolveRelativeSelector resolves a relative selector with a single page source fetch.
 func (d *Driver) resolveRelativeSelector(sel flow.Selector) (*core.ElementInfo, error) {
-	anchorSelector, filterType := getRelativeFilter(sel)
-
-	baseSel := flow.Selector{
-		Text:      sel.Text,
-		ID:        sel.ID,
-		Width:     sel.Width,
-		Height:    sel.Height,
-		Tolerance: sel.Tolerance,
-		Enabled:   sel.Enabled,
-		Selected:  sel.Selected,
-		Focused:   sel.Focused,
-		Checked:   sel.Checked,
-	}
-
 	pageSource, err := d.client.Source()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get page source: %w", err)
@@ -1347,74 +1318,17 @@ func (d *Driver) resolveRelativeSelector(sel flow.Selector) (*core.ElementInfo, 
 		return nil, fmt.Errorf("failed to parse page source: %w", err)
 	}
 
-	var candidates []*ParsedElement
-	if baseSel.Text != "" || baseSel.ID != "" || baseSel.Width > 0 || baseSel.Height > 0 {
-		candidates = FilterBySelector(allElements, baseSel)
-	} else {
-		candidates = allElements
-	}
-
-	var anchors []*ParsedElement
-	if anchorSelector != nil {
-		_, anchorFilterType := getRelativeFilter(*anchorSelector)
-		if anchorFilterType != filterNone {
-			_, anchorInfo, err := d.findElementRelativeWithElements(*anchorSelector, allElements)
-			if err == nil && anchorInfo != nil {
-				anchors = []*ParsedElement{{
-					Text:      anchorInfo.Text,
-					Bounds:    anchorInfo.Bounds,
-					Enabled:   anchorInfo.Enabled,
-					Displayed: anchorInfo.Visible,
-				}}
-			}
-		} else {
-			anchors = FilterBySelector(allElements, *anchorSelector)
-		}
-	}
-
-	var matchingCandidates []*ParsedElement
-	if len(anchors) > 0 {
-		for _, anchor := range anchors {
-			filtered := applyRelativeFilter(candidates, anchor, filterType)
-			if len(filtered) > 0 {
-				matchingCandidates = filtered
-				break
-			}
-		}
-		candidates = matchingCandidates
-	} else if anchorSelector != nil {
-		return nil, fmt.Errorf("anchor element not found")
-	}
-
-	if len(sel.ContainsDescendants) > 0 {
-		candidates = FilterContainsDescendants(candidates, allElements, sel.ContainsDescendants)
-	}
-
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("no elements match relative criteria")
-	}
-
-	candidates = SortClickableFirst(candidates)
-
-	selected := SelectByIndex(candidates, sel.Index)
-
-	clickableElem := GetClickableElement(selected)
-
-	return &core.ElementInfo{
-		Text:    selected.Text,
-		Bounds:  clickableElem.Bounds,
-		Enabled: selected.Enabled,
-		Visible: selected.Displayed,
-	}, nil
+	_, info, err := d.findElementRelativeWithElements(sel, allElements)
+	return info, err
 }
 
 // findElementRelativeWithElements resolves a relative selector using pre-parsed elements.
 func (d *Driver) findElementRelativeWithElements(sel flow.Selector, allElements []*ParsedElement) (*uiautomator2.Element, *core.ElementInfo, error) {
-	anchorSelector, filterType := getRelativeFilter(sel)
-
-	baseSel := flow.Selector{
+	// Every field but the relative ones picks the candidates; each anchor then narrows them.
+	candidates := FilterBySelector(allElements, flow.Selector{
 		Text:      sel.Text,
 		ID:        sel.ID,
+		CSS:       sel.CSS,
 		Width:     sel.Width,
 		Height:    sel.Height,
 		Tolerance: sel.Tolerance,
@@ -1422,45 +1336,20 @@ func (d *Driver) findElementRelativeWithElements(sel flow.Selector, allElements 
 		Selected:  sel.Selected,
 		Focused:   sel.Focused,
 		Checked:   sel.Checked,
-	}
-
-	var candidates []*ParsedElement
-	if baseSel.Text != "" || baseSel.ID != "" || baseSel.Width > 0 || baseSel.Height > 0 {
-		candidates = FilterBySelector(allElements, baseSel)
-	} else {
-		candidates = allElements
-	}
-
-	var anchors []*ParsedElement
-	if anchorSelector != nil {
-		_, anchorFilterType := getRelativeFilter(*anchorSelector)
-		if anchorFilterType != filterNone {
-			_, anchorInfo, err := d.findElementRelativeWithElements(*anchorSelector, allElements)
-			if err == nil && anchorInfo != nil {
-				anchors = []*ParsedElement{{
-					Text:      anchorInfo.Text,
-					Bounds:    anchorInfo.Bounds,
-					Enabled:   anchorInfo.Enabled,
-					Displayed: anchorInfo.Visible,
-				}}
-			}
-		} else {
-			anchors = FilterBySelector(allElements, *anchorSelector)
+	})
+	for _, a := range relativeAnchors(sel) {
+		anchors := d.anchorElements(*a.sel, allElements)
+		if len(anchors) == 0 {
+			return nil, nil, fmt.Errorf("anchor element not found")
 		}
-	}
-
-	var matchingCandidates []*ParsedElement
-	if len(anchors) > 0 {
+		var matching []*ParsedElement
 		for _, anchor := range anchors {
-			filtered := applyRelativeFilter(candidates, anchor, filterType)
-			if len(filtered) > 0 {
-				matchingCandidates = filtered
+			if filtered := applyRelativeFilter(candidates, anchor, a.filter); len(filtered) > 0 {
+				matching = filtered
 				break
 			}
 		}
-		candidates = matchingCandidates
-	} else if anchorSelector != nil {
-		return nil, nil, fmt.Errorf("anchor element not found")
+		candidates = matching
 	}
 
 	if len(sel.ContainsDescendants) > 0 {
@@ -1485,6 +1374,19 @@ func (d *Driver) findElementRelativeWithElements(sel flow.Selector, allElements 
 	}
 
 	return nil, info, nil
+}
+
+// anchorElements returns the elements an anchor may be: the one it resolves to
+// when it is relative or indexed, else every element it matches.
+func (d *Driver) anchorElements(anchor flow.Selector, allElements []*ParsedElement) []*ParsedElement {
+	if !anchor.HasRelativeSelector() && anchor.Index == "" {
+		return FilterBySelector(allElements, anchor)
+	}
+	_, info, err := d.findElementRelativeWithElements(anchor, allElements)
+	if err != nil {
+		return nil
+	}
+	return []*ParsedElement{{Text: info.Text, Bounds: info.Bounds, Enabled: info.Enabled, Displayed: info.Visible}}
 }
 
 // ============================================================================
@@ -1612,145 +1514,77 @@ func buildSelectorsForTap(sel flow.Selector, timeoutMs int) ([]LocatorStrategy, 
 	return buildSelectorsWithOptions(sel, timeoutMs, true)
 }
 
-// buildSelectorsWithOptions builds selectors with optional clickable-first prioritization.
+// buildSelectorsWithOptions builds UiSelectors, tried in order, that each AND
+// every id, text and css the selector sets; for a tap each one's clickable
+// variant comes first.
 func buildSelectorsWithOptions(sel flow.Selector, timeoutMs int, preferClickable bool) ([]LocatorStrategy, error) {
-	var strategies []LocatorStrategy
-	stateFilters := buildStateFilters(sel)
-
-	// ID-based selector — exact match FIRST, substring fallback ONLY if exact
-	// fails. Mirrors the parallel fix in pkg/driver/uiautomator2: substring-
-	// only `resourceIdMatches(".*X.*")` triggered internal scrolling and
-	// returned a wrong element when the target id wasn't in the rendered
-	// tree (lazy ListView with target offscreen). Web driver does the same
-	// cascade — exact → testid → substring → name → aria-label.
+	// Each field offers groups of alternative clauses, tried group by group.
+	var fields [][][]string
 	if sel.ID != "" {
 		escaped := escapeUIAutomatorString(sel.ID)
-		if preferClickable {
-			// Exact match — clickable first for tap commands.
-			strategies = append(strategies, LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().resourceId("` + escaped + `").clickable(true)` + stateFilters,
-			})
-		}
-		// Exact match — any element.
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().resourceId("` + escaped + `")` + stateFilters,
-		})
-		if preferClickable {
-			// Substring fallback — clickable. Backward compat with users
-			// relying on substring behaviour.
-			strategies = append(strategies, LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().resourceIdMatches(".*` + escaped + `.*").clickable(true)` + stateFilters,
-			})
-		}
-		// Substring fallback — any.
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().resourceIdMatches(".*` + escaped + `.*")` + stateFilters,
+		// Exact id first: a substring match can scroll to an unrelated element.
+		fields = append(fields, [][]string{
+			{`resourceId("` + escaped + `")`},
+			{`resourceIdMatches(".*` + escaped + `.*")`},
 		})
 	}
-
-	// Text-based selector: case-sensitive first, case-insensitive fallback.
-	// hintContains / hintMatches are DeviceLab-agent extensions — match EditText
-	// android:hint placeholder so "tapOn: 'Email'" finds an empty field by hint.
 	if sel.Text != "" {
+		// Case-sensitive, then case-insensitive, then the text as a regex;
+		// hint* is a DeviceLab-agent extension matching an EditText's hint.
 		escaped := escapeUIAutomatorString(sel.Text)
 		ciPattern := `(?is).*\Q` + escaped + `\E.*`
-		if preferClickable {
-			strategies = append(strategies, LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().textContains("` + escaped + `").clickable(true)` + stateFilters,
-			})
-			strategies = append(strategies, LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().descriptionContains("` + escaped + `").clickable(true)` + stateFilters,
-			})
-			strategies = append(strategies, LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().hintContains("` + escaped + `").clickable(true)` + stateFilters,
-			})
+		groups := [][]string{
+			{`textContains("` + escaped + `")`, `descriptionContains("` + escaped + `")`, `hintContains("` + escaped + `")`},
+			{`textMatches("` + ciPattern + `")`, `descriptionMatches("` + ciPattern + `")`, `hintMatches("` + ciPattern + `")`},
 		}
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().textContains("` + escaped + `")` + stateFilters,
-		})
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().descriptionContains("` + escaped + `")` + stateFilters,
-		})
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().hintContains("` + escaped + `")` + stateFilters,
-		})
-		// Case-insensitive fallback
-		if preferClickable {
-			strategies = append(strategies, LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().textMatches("` + ciPattern + `").clickable(true)` + stateFilters,
-			})
-			strategies = append(strategies, LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().descriptionMatches("` + ciPattern + `").clickable(true)` + stateFilters,
-			})
-			strategies = append(strategies, LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().hintMatches("` + ciPattern + `").clickable(true)` + stateFilters,
-			})
-		}
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().textMatches("` + ciPattern + `")` + stateFilters,
-		})
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().descriptionMatches("` + ciPattern + `")` + stateFilters,
-		})
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().hintMatches("` + ciPattern + `")` + stateFilters,
-		})
-		// Fall back to regex match (case-insensitive). Text is already a regex
-		// per looksLikeRegex — use it as-is; only escape Java-string quotes.
-		// Escaping regex metachars here would defeat the regex (turns `.*` into
-		// `\.\*` which matches the literal string ".*").
 		if looksLikeRegex(sel.Text) {
-			regexEscaped := escapeUIAutomatorString(sel.Text)
-			pattern := "(?is)" + regexEscaped
-			if preferClickable {
-				strategies = append(strategies, LocatorStrategy{
-					Strategy: uiautomator2.StrategyUIAutomator,
-					Value:    `new UiSelector().textMatches("` + pattern + `").clickable(true)` + stateFilters,
-				})
-				strategies = append(strategies, LocatorStrategy{
-					Strategy: uiautomator2.StrategyUIAutomator,
-					Value:    `new UiSelector().descriptionMatches("` + pattern + `").clickable(true)` + stateFilters,
-				})
-			}
-			strategies = append(strategies, LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().textMatches("` + pattern + `")` + stateFilters,
-			})
-			strategies = append(strategies, LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().descriptionMatches("` + pattern + `")` + stateFilters,
-			})
+			pattern := "(?is)" + escaped
+			groups = append(groups, []string{`textMatches("` + pattern + `")`, `descriptionMatches("` + pattern + `")`})
 		}
+		fields = append(fields, groups)
 	}
-
-	// CSS selector for web views
 	if sel.CSS != "" {
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyClassName,
-			Value:    sel.CSS,
-		})
+		fields = append(fields, [][]string{{`className("` + escapeUIAutomatorString(sel.CSS) + `")`}})
 	}
-
-	if len(strategies) == 0 {
+	if len(fields) == 0 {
 		return nil, fmt.Errorf("no selector specified")
 	}
 
+	groups := [][]string{{""}}
+	for _, field := range fields {
+		var next [][]string
+		for _, group := range groups {
+			for _, alternatives := range field {
+				var combined []string
+				for _, prefix := range group {
+					for _, clause := range alternatives {
+						combined = append(combined, prefix+"."+clause)
+					}
+				}
+				next = append(next, combined)
+			}
+		}
+		groups = next
+	}
+
+	stateFilters := buildStateFilters(sel)
+	var strategies []LocatorStrategy
+	add := func(chain string) {
+		strategies = append(strategies, LocatorStrategy{
+			Strategy: uiautomator2.StrategyUIAutomator,
+			Value:    "new UiSelector()" + chain + stateFilters,
+		})
+	}
+	for _, group := range groups {
+		if preferClickable {
+			for _, chain := range group {
+				add(chain + ".clickable(true)")
+			}
+		}
+		for _, chain := range group {
+			add(chain)
+		}
+	}
 	return strategies, nil
 }
 

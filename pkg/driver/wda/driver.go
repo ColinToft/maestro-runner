@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -427,22 +426,9 @@ var readableFields = flow.SelectorFieldSet(
 	"containsChild", "containsDescendants", "insideOf",
 )
 
-// sizeFields are the fields WDA's id and text queries never read.
-var sizeFields = flow.SelectorFieldSet("width", "height", "tolerance")
-
-// UnreadableFields implements core.Driver: fields outside readableFields;
-// size beside id or text where WDA's queries may answer (no relative selector,
-// no non-zero index); and what flow.RelativeResolverIgnores names.
+// UnreadableFields implements core.Driver: any field outside readableFields, in any combination.
 func (d *Driver) UnreadableFields(sel flow.Selector) []string {
-	queries := !sel.HasRelativeSelector() && !sel.HasNonZeroIndex() && (sel.ID != "" || sel.Text != "")
-	relative := flow.RelativeResolverIgnores(sel)
-	var unread []string
-	for _, name := range flow.SetFields(sel) {
-		if !readableFields[name] || (queries && sizeFields[name]) || slices.Contains(relative, name) {
-			unread = append(unread, name)
-		}
-	}
-	return unread
+	return flow.FieldsOutside(sel, readableFields)
 }
 
 // GetPlatformInfo returns device/platform information.
@@ -506,8 +492,8 @@ func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector) 
 				}
 			}
 
-			// WDA strategies (skip for index selectors — WDA returns single match)
-			if !sel.HasNonZeroIndex() {
+			// WDA strategies (skip for index selectors — WDA returns single match — and size, which they never read)
+			if !sel.HasNonZeroIndex() && sel.Width == 0 && sel.Height == 0 {
 				if info, err := d.findElementByWDA(sel); err == nil {
 					return info, nil
 				}
@@ -556,7 +542,7 @@ func (d *Driver) findElementForTap(sel flow.Selector, optional bool, stepTimeout
 	// lands on whichever match WDA returns first instead of the element
 	// the id pins down. The standard path ANDs id+text (compound class
 	// chain + page-source matchesSelector).
-	if sel.Text != "" && sel.ID == "" {
+	if sel.Text != "" && sel.ID == "" && sel.Width == 0 && sel.Height == 0 {
 		timeout := d.calculateTimeout(optional, stepTimeoutMs)
 		ctx, cancel := context.WithTimeout(d.parentContext(), timeout)
 		defer cancel()
@@ -1120,8 +1106,8 @@ func (d *Driver) findElementRelativeOnce(sel flow.Selector) (*core.ElementInfo, 
 
 // resolveRelativeSelector resolves a relative selector against parsed elements.
 func (d *Driver) resolveRelativeSelector(sel flow.Selector, allElements []*ParsedElement) (*core.ElementInfo, error) {
-	// Build base selector
-	baseSel := flow.Selector{
+	// Every field but the relative ones picks the candidates; each anchor then narrows them.
+	candidates := FilterBySelector(allElements, flow.Selector{
 		Text:      sel.Text,
 		ID:        sel.ID,
 		Width:     sel.Width,
@@ -1129,33 +1115,20 @@ func (d *Driver) resolveRelativeSelector(sel flow.Selector, allElements []*Parse
 		Tolerance: sel.Tolerance,
 		Enabled:   sel.Enabled,
 		Selected:  sel.Selected,
-	}
-
-	// Get candidates
-	var candidates []*ParsedElement
-	if baseSel.Text != "" || baseSel.ID != "" || baseSel.Width > 0 || baseSel.Height > 0 {
-		candidates = FilterBySelector(allElements, baseSel)
-	} else {
-		candidates = allElements
-	}
-
-	// Apply relative filters
-	anchorSelector, filterType := getRelativeFilter(sel)
-	if anchorSelector != nil {
-		anchors := FilterBySelector(allElements, *anchorSelector)
+	})
+	for _, a := range relativeAnchors(sel) {
+		anchors := d.anchorElements(*a.sel, allElements)
 		if len(anchors) == 0 {
 			return nil, fmt.Errorf("anchor element not found")
 		}
-
-		var matchingCandidates []*ParsedElement
+		var matching []*ParsedElement
 		for _, anchor := range anchors {
-			filtered := applyRelativeFilter(candidates, anchor, filterType)
-			if len(filtered) > 0 {
-				matchingCandidates = filtered
+			if filtered := applyRelativeFilter(candidates, anchor, a.filter); len(filtered) > 0 {
+				matching = filtered
 				break
 			}
 		}
-		candidates = matchingCandidates
+		candidates = matching
 	}
 
 	// Apply containsDescendants filter
@@ -1185,6 +1158,19 @@ func (d *Driver) resolveRelativeSelector(sel flow.Selector, allElements []*Parse
 		logger.Info("[wda] %s: %s", selectorLog(sel), note)
 	}
 	return info, nil
+}
+
+// anchorElements returns the elements an anchor may be: the one it resolves to
+// when it is relative or indexed, else every element it matches.
+func (d *Driver) anchorElements(anchor flow.Selector, allElements []*ParsedElement) []*ParsedElement {
+	if !anchor.HasRelativeSelector() && anchor.Index == "" {
+		return FilterBySelector(allElements, anchor)
+	}
+	info, err := d.resolveRelativeSelector(anchor, allElements)
+	if err != nil {
+		return nil
+	}
+	return []*ParsedElement{{Label: info.Text, Bounds: info.Bounds, Enabled: info.Enabled, Displayed: info.Visible}}
 }
 
 // findElementByPageSourceOnce performs a single page source search.
@@ -1283,8 +1269,7 @@ func (d *Driver) findElementByPageSourceOnce(sel flow.Selector) (*core.ElementIn
 type relativeFilterType int
 
 const (
-	filterNone relativeFilterType = iota
-	filterBelow
+	filterBelow relativeFilterType = iota
 	filterAbove
 	filterLeftOf
 	filterRightOf
@@ -1293,26 +1278,24 @@ const (
 	filterInsideOf
 )
 
-// getRelativeFilter returns the anchor selector and filter type from a selector
-func getRelativeFilter(sel flow.Selector) (*flow.Selector, relativeFilterType) {
-	switch {
-	case sel.Below != nil:
-		return sel.Below, filterBelow
-	case sel.Above != nil:
-		return sel.Above, filterAbove
-	case sel.LeftOf != nil:
-		return sel.LeftOf, filterLeftOf
-	case sel.RightOf != nil:
-		return sel.RightOf, filterRightOf
-	case sel.ChildOf != nil:
-		return sel.ChildOf, filterChildOf
-	case sel.ContainsChild != nil:
-		return sel.ContainsChild, filterContainsChild
-	case sel.InsideOf != nil:
-		return sel.InsideOf, filterInsideOf
-	default:
-		return nil, filterNone
+// relativeAnchor is one relative selector and the filter it applies.
+type relativeAnchor struct {
+	sel    *flow.Selector
+	filter relativeFilterType
+}
+
+// relativeAnchors returns every relative selector sel sets; each one filters the candidates.
+func relativeAnchors(sel flow.Selector) []relativeAnchor {
+	var anchors []relativeAnchor
+	for _, a := range []relativeAnchor{
+		{sel.Below, filterBelow}, {sel.Above, filterAbove}, {sel.LeftOf, filterLeftOf}, {sel.RightOf, filterRightOf},
+		{sel.ChildOf, filterChildOf}, {sel.ContainsChild, filterContainsChild}, {sel.InsideOf, filterInsideOf},
+	} {
+		if a.sel != nil {
+			anchors = append(anchors, a)
+		}
 	}
+	return anchors
 }
 
 // applyRelativeFilter applies the appropriate position filter
@@ -1333,7 +1316,7 @@ func applyRelativeFilter(candidates []*ParsedElement, anchor *ParsedElement, fil
 	case filterInsideOf:
 		return FilterInsideOf(candidates, anchor)
 	default:
-		return candidates
+		panic(fmt.Sprintf("wda: unknown relative filter %d", filterType))
 	}
 }
 

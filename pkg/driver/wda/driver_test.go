@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -932,35 +933,20 @@ func TestBuildStateFilterEmpty(t *testing.T) {
 	}
 }
 
-// TestGetRelativeFilter tests relative filter extraction
-func TestGetRelativeFilter(t *testing.T) {
-	below := &flow.Selector{Text: "anchor"}
-	above := &flow.Selector{Text: "anchor"}
-	leftOf := &flow.Selector{Text: "anchor"}
-	rightOf := &flow.Selector{Text: "anchor"}
-	childOf := &flow.Selector{Text: "anchor"}
-	containsChild := &flow.Selector{Text: "anchor"}
-	insideOf := &flow.Selector{Text: "anchor"}
-
-	tests := []struct {
-		sel          flow.Selector
-		expectedType relativeFilterType
-	}{
-		{flow.Selector{Below: below}, filterBelow},
-		{flow.Selector{Above: above}, filterAbove},
-		{flow.Selector{LeftOf: leftOf}, filterLeftOf},
-		{flow.Selector{RightOf: rightOf}, filterRightOf},
-		{flow.Selector{ChildOf: childOf}, filterChildOf},
-		{flow.Selector{ContainsChild: containsChild}, filterContainsChild},
-		{flow.Selector{InsideOf: insideOf}, filterInsideOf},
-		{flow.Selector{Text: "noRelative"}, filterNone},
+// relativeAnchors lists every relative selector a selector sets, each with its filter.
+func TestRelativeAnchors(t *testing.T) {
+	anchor := &flow.Selector{Text: "anchor"}
+	all := flow.Selector{Below: anchor, Above: anchor, LeftOf: anchor, RightOf: anchor, ChildOf: anchor, ContainsChild: anchor, InsideOf: anchor}
+	var got []relativeFilterType
+	for _, a := range relativeAnchors(all) {
+		got = append(got, a.filter)
 	}
-
-	for _, tc := range tests {
-		_, ft := getRelativeFilter(tc.sel)
-		if ft != tc.expectedType {
-			t.Errorf("Expected filter type %v, got %v", tc.expectedType, ft)
-		}
+	want := []relativeFilterType{filterBelow, filterAbove, filterLeftOf, filterRightOf, filterChildOf, filterContainsChild, filterInsideOf}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("relativeAnchors = %v, want %v", got, want)
+	}
+	if got := relativeAnchors(flow.Selector{Text: "noRelative"}); got != nil {
+		t.Errorf("relativeAnchors without a relative selector = %v, want none", got)
 	}
 }
 
@@ -984,11 +970,6 @@ func TestApplyRelativeFilter(t *testing.T) {
 		t.Error("filterAbove failed")
 	}
 
-	// Test filterNone (returns all)
-	result = applyRelativeFilter(candidates, anchor, filterNone)
-	if len(result) != 2 {
-		t.Error("filterNone should return all candidates")
-	}
 }
 
 // TestSelectorDesc tests selector description

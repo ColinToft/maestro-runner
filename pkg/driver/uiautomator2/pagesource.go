@@ -21,6 +21,7 @@ type ParsedElement struct {
 	Bounds      core.Bounds
 	Enabled     bool
 	Selected    bool
+	Checked     bool
 	Focused     bool
 	Displayed   bool
 	Clickable   bool
@@ -80,6 +81,8 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 						elem.Enabled = attr.Value == "true"
 					case "selected":
 						elem.Selected = attr.Value == "true"
+					case "checked":
+						elem.Checked = attr.Value == "true"
 					case "focused":
 						elem.Focused = attr.Value == "true"
 					case "displayed":
@@ -214,6 +217,11 @@ func matchesSelector(elem *ParsedElement, sel flow.Selector) bool {
 		}
 	}
 
+	// css names the class, as the UiAutomator className strategy reads it.
+	if sel.CSS != "" && elem.ClassName != sel.CSS {
+		return false
+	}
+
 	// Size matching with tolerance
 	if sel.Width > 0 || sel.Height > 0 {
 		tolerance := sel.Tolerance
@@ -238,8 +246,7 @@ func matchesSelector(elem *ParsedElement, sel flow.Selector) bool {
 	if sel.Focused != nil && elem.Focused != *sel.Focused {
 		return false
 	}
-	if sel.Checked != nil && elem.Selected != *sel.Checked {
-		// checked maps to selected in Android
+	if sel.Checked != nil && elem.Checked != *sel.Checked {
 		return false
 	}
 

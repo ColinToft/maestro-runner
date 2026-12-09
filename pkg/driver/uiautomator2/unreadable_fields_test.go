@@ -2,47 +2,24 @@ package uiautomator2
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/devicelab-dev/maestro-runner/pkg/core"
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 )
 
-// id, text and css are alternatives where UiAutomator may answer, css reads no
-// state there, a tap's text strategies read no size, and the page source reads
-// no css and no checked; no web field is read anywhere.
-func TestUnreadableFieldsFollowTheFinderRoute(t *testing.T) {
+// uiautomator2 reads its native fields in any combination and no web field.
+func TestUnreadableFieldsAreTheWebOnes(t *testing.T) {
 	yes := true
-	below := &flow.Selector{Text: "c"}
 	cases := []struct {
 		name string
 		sel  flow.Selector
 		want []string
 	}{
-		{"id alone", flow.Selector{ID: "a"}, nil},
-		{"text alone", flow.Selector{Text: "b"}, nil},
-		{"css alone", flow.Selector{CSS: "android.widget.Button"}, nil},
-		{"css with a state", flow.Selector{CSS: "x", Enabled: &yes}, []string{"enabled"}},
-		{"id with text", flow.Selector{ID: "a", Text: "b"}, []string{"text", "id"}},
-		{"id with css", flow.Selector{ID: "a", CSS: "x"}, []string{"id", "css"}},
-		{"text with css", flow.Selector{Text: "b", CSS: "x"}, []string{"text", "css"}},
-		{"id with text at index 0", flow.Selector{ID: "a", Text: "b", Index: "0"}, []string{"text", "id"}},
-		{"id with text at a variable index", flow.Selector{ID: "a", Text: "b", Index: "${i}"}, []string{"text", "id"}},
-		{"id with text at index 2", flow.Selector{ID: "a", Text: "b", Index: "2"}, nil},
-		{"id with text and a size", flow.Selector{ID: "a", Text: "b", Width: 5}, nil},
-		{"text with a size", flow.Selector{Text: "b", Width: 5, Tolerance: 2}, []string{"width", "tolerance"}},
-		{"text with a size at index 2", flow.Selector{Text: "b", Width: 5, Index: "2"}, nil},
-		{"id with a size", flow.Selector{ID: "a", Height: 5}, nil},
-		{"id with text and a relative selector", flow.Selector{ID: "a", Text: "b", Below: below}, nil},
-		{"two anchors", flow.Selector{Width: 5, Below: &flow.Selector{Text: "c"}, Above: &flow.Selector{Text: "d"}}, []string{"above"}},
-		{"a state beside an anchor alone", flow.Selector{Enabled: &yes, Below: &flow.Selector{Text: "c"}}, []string{"enabled"}},
-		{"css with a relative selector", flow.Selector{CSS: "x", Below: below}, []string{"css"}},
-		{"css with a size", flow.Selector{CSS: "x", Height: 5}, []string{"css"}},
-		{"css at a variable index", flow.Selector{CSS: "x", Index: "${i}"}, []string{"css"}},
-		{"id with checked", flow.Selector{ID: "a", Checked: &yes}, nil},
-		{"text with checked", flow.Selector{Text: "b", Checked: &yes}, []string{"checked"}},
-		{"id with checked and a relative selector", flow.Selector{ID: "a", Checked: &yes, Below: below}, []string{"checked"}},
-		{"id with every other state, an index, a size and a relative selector", flow.Selector{
-			ID: "a", Text: "b", Enabled: &yes, Selected: &yes, Focused: &yes, Index: "1", Width: 5, Below: below,
+		{"id, text and css with every state, index, size and two anchors", flow.Selector{
+			ID: "a", Text: "b", CSS: "c", Enabled: &yes, Selected: &yes, Checked: &yes, Focused: &yes, Index: "1", Width: 5,
+			Below: &flow.Selector{Text: "c"}, Above: &flow.Selector{Text: "d"},
 		}, nil},
 		{"web fields", flow.Selector{Text: "a", TestID: "t", Role: "button"}, []string{"role", "testId"}},
 		{"traits", flow.Selector{Traits: "t"}, []string{"traits"}},
@@ -50,6 +27,99 @@ func TestUnreadableFieldsFollowTheFinderRoute(t *testing.T) {
 	for _, c := range cases {
 		if got := (&Driver{}).UnreadableFields(c.sel); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: UnreadableFields = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// Every UiSelector built for a selector carries a clause for each of its id,
+// text and css, so none of them matches an element that satisfies only one.
+func TestEveryUiSelectorANDsIdTextAndCSS(t *testing.T) {
+	cases := []struct {
+		sel   flow.Selector
+		marks []string // a clause each strategy must contain, per field
+		count int      // strategies without the clickable variants
+	}{
+		{flow.Selector{ID: "row"}, []string{"row"}, 2},
+		{flow.Selector{Text: "Save"}, []string{"Save"}, 4},
+		{flow.Selector{CSS: "Btn"}, []string{`className("Btn")`}, 1},
+		{flow.Selector{ID: "row", Text: "Save"}, []string{"row", "Save"}, 8},
+		{flow.Selector{ID: "row", CSS: "Btn"}, []string{"row", `className("Btn")`}, 2},
+		{flow.Selector{Text: "Sa.*ve", CSS: "Btn"}, []string{"Sa.*ve", `className("Btn")`}, 2},
+		{flow.Selector{ID: "row", Text: "Save", CSS: "Btn"}, []string{"row", "Save", `className("Btn")`}, 8},
+	}
+	for _, c := range cases {
+		for _, tap := range []bool{false, true} {
+			strategies, err := buildSelectorsWithOptions(c.sel, 0, tap)
+			if err != nil {
+				t.Fatalf("%s: %v", c.sel.Describe(), err)
+			}
+			want := c.count
+			if tap {
+				want *= 2
+			}
+			if len(strategies) != want {
+				t.Errorf("%s tap=%v: %d strategies, want %d", c.sel.Describe(), tap, len(strategies), want)
+			}
+			for _, s := range strategies {
+				for _, mark := range c.marks {
+					if !strings.Contains(s.Value, mark) {
+						t.Errorf("%s tap=%v: %q lacks %q", c.sel.Describe(), tap, s.Value, mark)
+					}
+				}
+			}
+		}
+	}
+}
+
+// The page source matches css on the class and checked on the checked attribute.
+func TestPageSourceReadsCSSAndChecked(t *testing.T) {
+	yes, no := true, false
+	button := &ParsedElement{Text: "Save", ClassName: "android.widget.Button", Selected: true, Checked: false}
+	cases := []struct {
+		name string
+		sel  flow.Selector
+		want bool
+	}{
+		{"text and its class", flow.Selector{Text: "Save", CSS: "android.widget.Button"}, true},
+		{"text and another class", flow.Selector{Text: "Save", CSS: "android.widget.TextView"}, false},
+		{"checked on a selected, unchecked element", flow.Selector{Text: "Save", Checked: &yes}, false},
+		{"unchecked on a selected, unchecked element", flow.Selector{Text: "Save", Checked: &no}, true},
+	}
+	for _, c := range cases {
+		if got := matchesSelector(button, c.sel); got != c.want {
+			t.Errorf("%s: matchesSelector = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A relative selector applies every anchor it sets, its states whatever else
+// it sets, and an anchor's own index.
+func TestRelativeSelectorReadsEveryAnchorAndState(t *testing.T) {
+	no := false
+	el := func(text string, y int, enabled bool) *ParsedElement {
+		return &ParsedElement{Text: text, Bounds: core.Bounds{X: 0, Y: y, Width: 100, Height: 10}, Enabled: enabled, Displayed: true}
+	}
+	all := []*ParsedElement{el("Header", 0, true), el("Alpha", 20, true), el("Beta", 40, true), el("Footer", 60, false)}
+	cases := []struct {
+		name string
+		sel  flow.Selector
+		want string // "" when nothing matches
+	}{
+		{"below one anchor", flow.Selector{Text: "Beta", Below: &flow.Selector{Text: "Header"}}, "Beta"},
+		{"below and above", flow.Selector{Text: "Alpha", Below: &flow.Selector{Text: "Header"}, Above: &flow.Selector{Text: "Beta"}}, "Alpha"},
+		{"above fails though below holds", flow.Selector{Text: "Footer", Below: &flow.Selector{Text: "Header"}, Above: &flow.Selector{Text: "Beta"}}, ""},
+		{"a state beside an anchor alone", flow.Selector{Enabled: &no, Below: &flow.Selector{Text: "Alpha"}}, "Footer"},
+		{"a state no candidate has", flow.Selector{Enabled: &no, Above: &flow.Selector{Text: "Footer"}}, ""},
+		{"an indexed anchor", flow.Selector{Text: "Alpha", Below: &flow.Selector{Text: "^(Header|Beta)$", Index: "1"}}, ""},
+	}
+	for _, c := range cases {
+		_, info, err := (&Driver{}).findElementRelativeWithElements(c.sel, all)
+		got := ""
+		if err == nil {
+			got = info.Text
+		}
+		if got != c.want {
+			t.Errorf("%s: found %q (%v), want %q", c.name, got, err, c.want)
 		}
 	}
 }
