@@ -7,9 +7,9 @@ import (
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 )
 
-// id, text and css are alternatives where UiAutomator may answer, a tap's text
-// strategies read no size, and the page source reads no css and no checked;
-// no web field is read anywhere.
+// id, text and css are alternatives where UiAutomator may answer, css reads no
+// state there, a tap's text strategies read no size, and the page source reads
+// no css and no checked; no web field is read anywhere.
 func TestUnreadableFieldsFollowTheFinderRoute(t *testing.T) {
 	yes := true
 	below := &flow.Selector{Text: "c"}
@@ -21,6 +21,7 @@ func TestUnreadableFieldsFollowTheFinderRoute(t *testing.T) {
 		{"id alone", flow.Selector{ID: "a"}, nil},
 		{"text alone", flow.Selector{Text: "b"}, nil},
 		{"css alone", flow.Selector{CSS: "android.widget.Button"}, nil},
+		{"css with a state", flow.Selector{CSS: "x", Enabled: &yes}, []string{"enabled"}},
 		{"id with text", flow.Selector{ID: "a", Text: "b"}, []string{"text", "id"}},
 		{"id with css", flow.Selector{ID: "a", CSS: "x"}, []string{"id", "css"}},
 		{"text with css", flow.Selector{Text: "b", CSS: "x"}, []string{"text", "css"}},

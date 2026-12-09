@@ -290,13 +290,17 @@ var readableFields = flow.SelectorFieldSet(
 // alternativeFields are the fields the UiAutomator path tries one at a time, first hit wins.
 var alternativeFields = flow.SelectorFieldSet("id", "text", "css")
 
+// stateFields are the fields the class-name strategy for css never reads.
+var stateFields = flow.SelectorFieldSet("enabled", "selected", "checked", "focused")
+
 // sizeFields are the fields findElementForTap's text strategies never read.
 var sizeFields = flow.SelectorFieldSet("width", "height", "tolerance")
 
 // UnreadableFields implements core.Driver: fields outside readableFields; two
-// or more alternativeFields where the UiAutomator path may answer; size where
-// a tap's text strategies may; css and checked where the page source, which
-// reads neither, may answer; and what flow.RelativeResolverIgnores names.
+// or more alternativeFields, or states beside css, where the UiAutomator path
+// may answer; size where a tap's text strategies may; css and checked where
+// the page source, which reads neither, may answer; and what
+// flow.RelativeResolverIgnores names.
 func (d *Driver) UnreadableFields(sel flow.Selector) []string {
 	set := flow.SetFields(sel)
 	var alternatives int
@@ -315,6 +319,7 @@ func (d *Driver) UnreadableFields(sel flow.Selector) []string {
 	for _, name := range set {
 		if !readableFields[name] || slices.Contains(relative, name) ||
 			(uiAutomator && alternatives > 1 && alternativeFields[name]) ||
+			(uiAutomator && sel.CSS != "" && stateFields[name]) ||
 			(tapText && sizeFields[name]) ||
 			(pageSource && (name == "css" || name == "checked")) {
 			unread = append(unread, name)
