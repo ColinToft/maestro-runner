@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -856,5 +857,39 @@ func TestExtractElementID(t *testing.T) {
 				t.Errorf("Expected '%s', got '%s'", tt.expected, result)
 			}
 		})
+	}
+}
+
+// A session whose platformName is neither iOS nor Android fails to connect, and
+// is deleted: selector matching has no platform to fall back to.
+func TestClient_ConnectRefusesUnknownPlatform(t *testing.T) {
+	for _, caps := range []map[string]interface{}{
+		{},
+		{"platformName": ""},
+		{"platformName": "Windows"},
+		{"platformName": "tvOS"},
+	} {
+		deleted := false
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/session" && r.Method == "POST":
+				writeJSON(w, map[string]interface{}{
+					"value": map[string]interface{}{"sessionId": "s", "capabilities": caps},
+				})
+			case r.URL.Path == "/session/s" && r.Method == "DELETE":
+				deleted = true
+				writeJSON(w, map[string]interface{}{"value": nil})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		err := NewClient(server.URL).Connect(map[string]interface{}{})
+		server.Close()
+		if err == nil || !strings.Contains(err.Error(), "neither iOS nor Android") {
+			t.Errorf("caps %v: Connect error = %v, want the unknown-platform refusal", caps, err)
+		}
+		if !deleted {
+			t.Errorf("caps %v: session was not deleted", caps)
+		}
 	}
 }

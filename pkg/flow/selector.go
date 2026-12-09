@@ -317,47 +317,6 @@ func (s *Selector) DescribeQuoted() string {
 	}
 }
 
-// Per-platform supported selector fields: those the platform's drivers can
-// read. A step whose selector sets any other field is refused (see
-// UnsupportedFieldsError), never run with the field ignored.
-var platformSupportedFields = map[string]map[string]bool{
-	"android": {
-		"text": true, "id": true, "css": true,
-		"width": true, "height": true, "tolerance": true,
-		"enabled": true, "selected": true, "checked": true, "focused": true,
-		"index":   true,
-		"childOf": true, "below": true, "above": true,
-		"leftOf": true, "rightOf": true,
-		"containsChild": true, "containsDescendants": true, "insideOf": true,
-	},
-	"ios": {
-		"text": true, "id": true,
-		"width": true, "height": true, "tolerance": true,
-		"enabled": true, "selected": true,
-		"index":   true,
-		"childOf": true, "below": true, "above": true,
-		"leftOf": true, "rightOf": true,
-		"containsChild": true, "containsDescendants": true, "insideOf": true,
-	},
-	"web": {
-		"text": true, "id": true, "css": true,
-		"enabled": true, "selected": true, "checked": true, "focused": true,
-		"placeholder": true, "role": true, "textContains": true,
-		"href": true, "alt": true, "title": true,
-		"name": true, "testId": true, "textRegex": true,
-		"nth": true, "index": true,
-	},
-}
-
-// The mock driver is a test double that reads every field.
-func init() {
-	all := map[string]bool{}
-	for _, f := range selectorFields {
-		all[f.Name] = true
-	}
-	platformSupportedFields["mock"] = all
-}
-
 // selectorFieldNames maps each selector field to its YAML tag name.
 // Only includes fields that are actual element-matching criteria (not inline step properties).
 type selectorField struct {
@@ -398,13 +357,34 @@ var selectorFields = []selectorField{
 	{"insideOf", func(s *Selector) bool { return s.InsideOf != nil }},
 }
 
+// SelectorFieldSet is the set of the named selector fields (YAML names), the
+// form in which a driver declares the fields it reads; it panics on a name that
+// is no selector field.
+func SelectorFieldSet(names ...string) map[string]bool {
+	known := AllSelectorFields()
+	set := make(map[string]bool, len(names))
+	for _, n := range names {
+		if !known[n] {
+			panic(fmt.Sprintf("flow: %q is not a selector field", n))
+		}
+		set[n] = true
+	}
+	return set
+}
+
+// AllSelectorFields is the set of every selector field.
+func AllSelectorFields() map[string]bool {
+	all := make(map[string]bool, len(selectorFields))
+	for _, f := range selectorFields {
+		all[f.Name] = true
+	}
+	return all
+}
+
 // CheckUnsupportedFields returns the names of selector fields, in sel or any
-// relative selector nested in it, that are set but not supported on the given
-// platform ("android", "ios", "web", "mock"; case ignored), each once. Nil if
-// every set field is supported; callers resolve an unknown platform first
-// (UnsupportedFieldsError refuses it).
-func CheckUnsupportedFields(sel *Selector, platform string) []string {
-	supported := platformSupportedFields[strings.ToLower(platform)]
+// relative selector nested in it, that are set but not in readable, each once.
+// Nil if every set field is readable.
+func CheckUnsupportedFields(sel *Selector, readable map[string]bool) []string {
 	var unsupported []string
 	seen := map[string]bool{}
 	var walk func(*Selector)
@@ -413,7 +393,7 @@ func CheckUnsupportedFields(sel *Selector, platform string) []string {
 			return
 		}
 		for _, f := range selectorFields {
-			if f.IsSet(s) && !supported[f.Name] && !seen[f.Name] {
+			if f.IsSet(s) && !readable[f.Name] && !seen[f.Name] {
 				seen[f.Name] = true
 				unsupported = append(unsupported, f.Name)
 			}
@@ -429,18 +409,51 @@ func CheckUnsupportedFields(sel *Selector, platform string) []string {
 	return unsupported
 }
 
+// UnreadableFieldsError refuses a step whose selector sets fields the driver
+// cannot read. It is never forgiven: not by optional:, not in a hook.
+type UnreadableFieldsError struct {
+	Selector string
+	Fields   []string
+}
+
+func (e *UnreadableFieldsError) Error() string {
+	return fmt.Sprintf("selector %s uses %s, which this driver cannot read", e.Selector, strings.Join(e.Fields, ", "))
+}
+
 // UnsupportedFieldsError is the one refusal for a step whose selectors set a
-// field the platform cannot read: such a step would otherwise run with that
-// field ignored and check less than it states. Nil when every field is
-// supported.
-func UnsupportedFieldsError(step Step, platform string) error {
-	if platformSupportedFields[strings.ToLower(platform)] == nil {
-		return fmt.Errorf("no selector-field table for platform %q", platform)
+// field outside readable: such a step would otherwise run with that field
+// ignored and check less than it states. A condition that ruledOut excludes
+// (its platform: names another platform) never reads its selectors, so they
+// are not refused. Nil when the step may run.
+func UnsupportedFieldsError(step Step, readable map[string]bool, ruledOut func(Condition) bool) error {
+	skip := map[*Selector]bool{}
+	for _, c := range stepConditions(step) {
+		if ruledOut(*c) {
+			skip[c.Visible], skip[c.NotVisible] = true, true
+		}
 	}
 	for _, sel := range ExtractSelectors(step) {
-		if fields := CheckUnsupportedFields(sel, platform); len(fields) > 0 {
-			return fmt.Errorf("selector %s uses %s, which %s cannot read", sel.Describe(), strings.Join(fields, ", "), platform)
+		if skip[sel] {
+			continue
 		}
+		if fields := CheckUnsupportedFields(sel, readable); len(fields) > 0 {
+			return &UnreadableFieldsError{Selector: sel.Describe(), Fields: fields}
+		}
+	}
+	return nil
+}
+
+// stepConditions returns the conditions a step carries.
+func stepConditions(step Step) []*Condition {
+	switch s := step.(type) {
+	case *AssertConditionStep:
+		return []*Condition{&s.Condition}
+	case *RunFlowStep:
+		if s.When != nil {
+			return []*Condition{s.When}
+		}
+	case *RepeatStep:
+		return []*Condition{&s.While}
 	}
 	return nil
 }

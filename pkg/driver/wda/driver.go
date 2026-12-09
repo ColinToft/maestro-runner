@@ -418,6 +418,17 @@ func (d *Driver) GetState() *core.StateSnapshot {
 	return state
 }
 
+// readableFields are the selector fields wda matches; its source carries no
+// checked, and focused only on tvOS.
+var readableFields = flow.SelectorFieldSet(
+	"text", "id", "width", "height", "tolerance", "enabled", "selected", "index",
+	"childOf", "below", "above", "leftOf", "rightOf",
+	"containsChild", "containsDescendants", "insideOf",
+)
+
+// ReadableSelectorFields implements core.Driver.
+func (d *Driver) ReadableSelectorFields() map[string]bool { return readableFields }
+
 // GetPlatformInfo returns device/platform information.
 func (d *Driver) GetPlatformInfo() *core.PlatformInfo {
 	return d.info

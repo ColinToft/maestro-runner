@@ -106,6 +106,15 @@ func (d *Driver) GetState() *core.StateSnapshot {
 	return &core.StateSnapshot{}
 }
 
+// readableFields are the selector fields matchesSelector reads from the
+// runner's snapshot; it resolves no relative selectors.
+var readableFields = flow.SelectorFieldSet(
+	"text", "id", "width", "height", "tolerance", "enabled", "selected", "focused", "index",
+)
+
+// ReadableSelectorFields implements core.Driver.
+func (d *Driver) ReadableSelectorFields() map[string]bool { return readableFields }
+
 // GetPlatformInfo returns the cached PlatformInfo built during setup.
 func (d *Driver) GetPlatformInfo() *core.PlatformInfo { return d.info }
 

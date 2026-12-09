@@ -21,6 +21,7 @@ type mockDriver struct {
 	hierarchyFunc  func() ([]byte, error)
 	stateFunc      func() *core.StateSnapshot
 	platformFunc   func() *core.PlatformInfo
+	readable       map[string]bool // nil reads every selector field
 }
 
 func (m *mockDriver) Execute(step flow.Step) *core.CommandResult {
@@ -69,6 +70,13 @@ func (m *mockDriver) SetWaitForIdleTimeout(ms int) error {
 
 func (m *mockDriver) SetContext(ctx context.Context) {
 	// no-op for mock
+}
+
+func (m *mockDriver) ReadableSelectorFields() map[string]bool {
+	if m.readable == nil {
+		return flow.AllSelectorFields()
+	}
+	return m.readable
 }
 
 func TestRunner_Run_AllPassed(t *testing.T) {

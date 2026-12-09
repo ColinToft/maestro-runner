@@ -365,15 +365,11 @@ func (se *ScriptEngine) ExecuteAssertTrue(step *flow.AssertTrueStep) *core.Comma
 func (se *ScriptEngine) ExecuteAssertCondition(ctx context.Context, step *flow.AssertConditionStep, driver core.Driver) *core.CommandResult {
 	cond := step.Condition
 
-	// Check platform condition
-	if cond.Platform != "" {
-		info := driver.GetPlatformInfo()
-		if info != nil && !strings.EqualFold(info.Platform, cond.Platform) {
-			// Skip on wrong platform (not a failure)
-			return &core.CommandResult{
-				Success: true,
-				Message: fmt.Sprintf("Skipped on platform %s", info.Platform),
-			}
+	// Skip on wrong platform (not a failure)
+	if conditionRuledOut(cond, driver) {
+		return &core.CommandResult{
+			Success: true,
+			Message: fmt.Sprintf("Skipped on platform %s", driver.GetPlatformInfo().Platform),
 		}
 	}
 
@@ -430,15 +426,21 @@ func (se *ScriptEngine) ExecuteAssertCondition(ctx context.Context, step *flow.A
 	}
 }
 
+// conditionRuledOut reports whether a condition's platform: key names a
+// platform other than the driver's; such a condition reads nothing else.
+func conditionRuledOut(cond flow.Condition, driver core.Driver) bool {
+	if cond.Platform == "" {
+		return false
+	}
+	info := driver.GetPlatformInfo()
+	return info != nil && !strings.EqualFold(cond.Platform, info.Platform)
+}
+
 // CheckCondition evaluates a flow.Condition and returns true if met.
 func (se *ScriptEngine) CheckCondition(ctx context.Context, cond flow.Condition, driver core.Driver) bool {
 	// Check platform (first — no device call needed)
-	if cond.Platform != "" {
-		if info := driver.GetPlatformInfo(); info != nil {
-			if !strings.EqualFold(cond.Platform, info.Platform) {
-				return false
-			}
-		}
+	if conditionRuledOut(cond, driver) {
+		return false
 	}
 
 	// Check visible

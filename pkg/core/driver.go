@@ -39,6 +39,10 @@ type Driver interface {
 	// When set, driver polling loops use this as the parent context so that
 	// external cancellation (e.g. runFlow timeout) can interrupt them.
 	SetContext(ctx context.Context)
+
+	// ReadableSelectorFields is the set of selector fields (YAML names) this
+	// driver matches; the executor refuses a step whose selector sets any other.
+	ReadableSelectorFields() map[string]bool
 }
 
 // CommandResult represents the outcome of executing a single command

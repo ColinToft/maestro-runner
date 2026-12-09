@@ -74,15 +74,14 @@ type Driver struct {
 
 	// Keyboard auto-dismiss: set after inputText/inputRandom, checked on next tap/assert
 	lastStepWasInput bool
-
 }
 
 // New creates a new UIAutomator2 driver.
 func New(client UIA2Client, info *core.PlatformInfo, device ShellExecutor) *Driver {
 	return &Driver{
-		client:       client,
-		info:         info,
-		device:       device,
+		client: client,
+		info:   info,
+		device: device,
 	}
 }
 
@@ -278,6 +277,17 @@ func (d *Driver) GetState() *core.StateSnapshot {
 
 	return state
 }
+
+// readableFields are the selector fields uiautomator2 matches.
+var readableFields = flow.SelectorFieldSet(
+	"text", "id", "css", "width", "height", "tolerance",
+	"enabled", "selected", "checked", "focused", "index",
+	"childOf", "below", "above", "leftOf", "rightOf",
+	"containsChild", "containsDescendants", "insideOf",
+)
+
+// ReadableSelectorFields implements core.Driver.
+func (d *Driver) ReadableSelectorFields() map[string]bool { return readableFields }
 
 // GetPlatformInfo returns device/platform information.
 func (d *Driver) GetPlatformInfo() *core.PlatformInfo {

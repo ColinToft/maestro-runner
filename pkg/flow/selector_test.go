@@ -1,6 +1,8 @@
 package flow
 
 import (
+	"errors"
+	"reflect"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -697,20 +699,6 @@ func TestSelector_EffectiveNth(t *testing.T) {
 	}
 }
 
-// TestSelector_WebSupportsIndex guards the parity behavior reported in #67:
-// flows that use `index: N` (the mobile-style spelling) on a web selector
-// should not be flagged as unsupported. Regression in this list is what
-// caused upstream-Maestro flows to silently tap the wrong element on web.
-func TestSelector_WebSupportsIndex(t *testing.T) {
-	s := &Selector{Text: "Help", Index: "1"}
-	unsupported := CheckUnsupportedFields(s, "web")
-	for _, f := range unsupported {
-		if f == "index" {
-			t.Errorf("CheckUnsupportedFields(web) reported %q as unsupported; should be allowed (#67)", f)
-		}
-	}
-}
-
 func TestSelector_UnmarshalYAML_Invalid(t *testing.T) {
 	invalidYAML := `
 text: valid
@@ -951,131 +939,46 @@ func TestSelector_IsEmpty_NewFields(t *testing.T) {
 	}
 }
 
+// CheckUnsupportedFields names, in field order and once each, every set field
+// outside the readable set, relative selectors' fields included.
 func TestCheckUnsupportedFields(t *testing.T) {
+	readable := SelectorFieldSet("text", "id", "childOf", "below", "containsDescendants")
 	tests := []struct {
 		name        string
 		selector    Selector
-		platform    string
+		readable    map[string]bool
 		unsupported []string
 	}{
-		{
-			name:        "text on android - supported",
-			selector:    Selector{Text: "Login"},
-			platform:    "android",
-			unsupported: nil,
-		},
-		{
-			name:        "placeholder on android - unsupported",
-			selector:    Selector{Placeholder: "Search"},
-			platform:    "android",
-			unsupported: []string{"placeholder"},
-		},
-		{
-			name:        "placeholder on web - supported",
-			selector:    Selector{Placeholder: "Search"},
-			platform:    "web",
-			unsupported: nil,
-		},
-		{
-			name:        "css on ios - unsupported",
-			selector:    Selector{CSS: "#login"},
-			platform:    "ios",
-			unsupported: []string{"css"},
-		},
-		{
-			name:        "checked on ios - unsupported",
-			selector:    Selector{Checked: boolPtr(true)},
-			platform:    "ios",
-			unsupported: []string{"checked"},
-		},
-		{
-			name:        "width on web - unsupported",
-			selector:    Selector{Width: 100},
-			platform:    "web",
-			unsupported: []string{"width"},
-		},
-		{
-			name:        "multiple unsupported on web",
-			selector:    Selector{Width: 100, Height: 50, Tolerance: 5},
-			platform:    "web",
-			unsupported: []string{"width", "height", "tolerance"},
-		},
-		{
-			name:        "relative selector on web - unsupported",
-			selector:    Selector{Below: &Selector{Text: "Header"}},
-			platform:    "web",
-			unsupported: []string{"below"},
-		},
-		{
-			name:        "role on web - supported",
-			selector:    Selector{Role: "button"},
-			platform:    "web",
-			unsupported: nil,
-		},
-		{
-			name:        "testId on web - supported",
-			selector:    Selector{TestID: "submit"},
-			platform:    "web",
-			unsupported: nil,
-		},
-		{
-			name:        "unknown platform - no field is readable",
-			selector:    Selector{Placeholder: "Search"},
-			platform:    "unknown",
-			unsupported: []string{"placeholder"},
-		},
-		{
-			name:        "empty selector - nothing unsupported",
-			selector:    Selector{},
-			platform:    "android",
-			unsupported: nil,
-		},
-		{
-			name:        "focused on ios - unsupported (WDA's source has no focus)",
-			selector:    Selector{Focused: boolPtr(true)},
-			platform:    "ios",
-			unsupported: []string{"focused"},
-		},
-		{
-			name:        "unsupported field inside a relative selector",
-			selector:    Selector{ID: "row", ChildOf: &Selector{ID: "list", Checked: boolPtr(true)}},
-			platform:    "ios",
-			unsupported: []string{"checked"},
-		},
-		{
-			name:        "unsupported field inside containsDescendants",
-			selector:    Selector{ID: "row", ContainsDescendants: []*Selector{{ID: "a"}, {ID: "b", Focused: boolPtr(false)}}},
-			platform:    "ios",
-			unsupported: []string{"focused"},
-		},
-		{
-			name:        "a field set at two depths is named once",
-			selector:    Selector{Checked: boolPtr(true), Below: &Selector{Checked: boolPtr(false)}},
-			platform:    "ios",
-			unsupported: []string{"checked"},
-		},
-		{
-			name:        "traits on any platform - unsupported everywhere",
-			selector:    Selector{Traits: "button"},
-			platform:    "android",
-			unsupported: []string{"traits"},
-		},
+		{"every field readable", Selector{Text: "Login", ID: "a"}, readable, nil},
+		{"empty selector", Selector{}, readable, nil},
+		{"one unread field", Selector{Text: "Login", Placeholder: "Search"}, readable, []string{"placeholder"}},
+		{"several, in field order", Selector{Tolerance: 5, Width: 100, Height: 50}, readable, []string{"width", "height", "tolerance"}},
+		{"a relative selector the set lacks", Selector{Above: &Selector{Text: "Header"}}, readable, []string{"above"}},
+		{"inside a relative selector", Selector{ID: "row", ChildOf: &Selector{ID: "list", Checked: boolPtr(true)}}, readable, []string{"checked"}},
+		{"inside containsDescendants", Selector{ID: "row", ContainsDescendants: []*Selector{{ID: "a"}, {ID: "b", Focused: boolPtr(false)}}}, readable, []string{"focused"}},
+		{"set at two depths, named once", Selector{Checked: boolPtr(true), Below: &Selector{Checked: boolPtr(false)}}, readable, []string{"checked"}},
+		{"empty set reads nothing", Selector{Text: "Login", Index: "1"}, map[string]bool{}, []string{"text", "index"}},
+		{"AllSelectorFields reads everything", Selector{CSS: "#x", Traits: "button", Nth: 2}, AllSelectorFields(), nil},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CheckUnsupportedFields(&tt.selector, tt.platform)
-			if len(got) != len(tt.unsupported) {
+			got := CheckUnsupportedFields(&tt.selector, tt.readable)
+			if !reflect.DeepEqual(got, tt.unsupported) {
 				t.Errorf("CheckUnsupportedFields()=%v, want %v", got, tt.unsupported)
-				return
-			}
-			for i, field := range got {
-				if field != tt.unsupported[i] {
-					t.Errorf("CheckUnsupportedFields()[%d]=%q, want %q", i, field, tt.unsupported[i])
-				}
 			}
 		})
 	}
+}
+
+// SelectorFieldSet refuses a name that is no selector field.
+func TestSelectorFieldSetPanicsOnUnknownName(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("SelectorFieldSet(\"testID\") did not panic")
+		}
+	}()
+	SelectorFieldSet("text", "testID")
 }
 
 func TestExtractSelectors(t *testing.T) {
@@ -1181,31 +1084,38 @@ func boolPtr(b bool) *bool {
 }
 
 // UnsupportedFieldsError refuses a step when any selector it carries sets a
-// field the platform cannot read, and only then.
+// field outside the readable set, and only then; a condition ruled out by its
+// platform: key is not read.
 func TestUnsupportedFieldsError(t *testing.T) {
 	yes := true
+	readable := SelectorFieldSet("text", "id", "selected")
+	onIOS := func(c Condition) bool { return c.Platform != "" && c.Platform != "iOS" }
 	cases := []struct {
-		name     string
-		step     Step
-		platform string
-		refused  bool
+		name    string
+		step    Step
+		refused bool
 	}{
-		{"supported fields", &TapOnStep{Selector: Selector{ID: "a", Selected: &yes}}, "ios", false},
-		{"checked on ios", &TapOnStep{Selector: Selector{ID: "a", Checked: &yes}}, "ios", true},
-		{"checked on android", &TapOnStep{Selector: Selector{ID: "a", Checked: &yes}}, "android", false},
-		{"swipe to: selector", &SwipeStep{Selector: &Selector{ID: "a"}, To: &Selector{ID: "b", Focused: &yes}}, "ios", true},
-		{"condition notVisible", &AssertConditionStep{Condition: Condition{NotVisible: &Selector{Placeholder: "Search"}}}, "android", true},
-		{"step without selectors", &BackStep{}, "ios", false},
-		{"repeat while", &RepeatStep{While: Condition{Visible: &Selector{ID: "a", Focused: &yes}}}, "ios", true},
-		{"runFlow when", &RunFlowStep{When: &Condition{NotVisible: &Selector{ID: "a", Checked: &yes}}}, "ios", true},
-		{"mock reads every field", &TapOnStep{Selector: Selector{CSS: "#x", Checked: &yes, Focused: &yes}}, "mock", false},
-		{"unknown platform", &TapOnStep{Selector: Selector{ID: "a"}}, "tvos", true},
-		{"empty platform", &TapOnStep{Selector: Selector{ID: "a"}}, "", true},
+		{"readable fields", &TapOnStep{Selector: Selector{ID: "a", Selected: &yes}}, false},
+		{"unread field", &TapOnStep{Selector: Selector{ID: "a", Checked: &yes}}, true},
+		{"swipe to: selector", &SwipeStep{Selector: &Selector{ID: "a"}, To: &Selector{ID: "b", Focused: &yes}}, true},
+		{"condition notVisible", &AssertConditionStep{Condition: Condition{NotVisible: &Selector{Placeholder: "Search"}}}, true},
+		{"step without selectors", &BackStep{}, false},
+		{"repeat while", &RepeatStep{While: Condition{Visible: &Selector{ID: "a", Focused: &yes}}}, true},
+		{"runFlow when", &RunFlowStep{When: &Condition{NotVisible: &Selector{ID: "a", Checked: &yes}}}, true},
+		{"assertCondition ruled out", &AssertConditionStep{Condition: Condition{Platform: "Android", Visible: &Selector{ID: "a", Checked: &yes}}}, false},
+		{"runFlow when ruled out", &RunFlowStep{When: &Condition{Platform: "Android", Visible: &Selector{ID: "a", Checked: &yes}}}, false},
+		{"repeat while ruled out", &RepeatStep{While: Condition{Platform: "Android", NotVisible: &Selector{ID: "a", Checked: &yes}}}, false},
+		{"assertCondition on its platform", &AssertConditionStep{Condition: Condition{Platform: "iOS", Visible: &Selector{ID: "a", Checked: &yes}}}, true},
+		{"runFlow when on its platform", &RunFlowStep{When: &Condition{Platform: "iOS", Visible: &Selector{ID: "a", Checked: &yes}}}, true},
 	}
 	for _, c := range cases {
-		err := UnsupportedFieldsError(c.step, c.platform)
+		err := UnsupportedFieldsError(c.step, readable, onIOS)
 		if (err != nil) != c.refused {
 			t.Errorf("%s: refused = %v, want %v (%v)", c.name, err != nil, c.refused, err)
+		}
+		var refusal *UnreadableFieldsError
+		if err != nil && !errors.As(err, &refusal) {
+			t.Errorf("%s: error %T is not an *UnreadableFieldsError", c.name, err)
 		}
 	}
 }

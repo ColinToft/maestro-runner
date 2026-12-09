@@ -1,6 +1,7 @@
 package appium
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
@@ -105,6 +106,29 @@ func TestParseIOSPageSourceSelectedFromTraits(t *testing.T) {
 		}
 		if seg.Selected != c.want {
 			t.Errorf("%s: Selected = %v, want %v", c.attrs, seg.Selected, c.want)
+		}
+	}
+}
+
+// An Android element's checked: is matched on its checked attribute alone,
+// never on selected.
+func TestAndroidCheckedMatchesCheckedAttribute(t *testing.T) {
+	for _, checked := range []bool{true, false} {
+		for _, selected := range []bool{true, false} {
+			xml := fmt.Sprintf(`<hierarchy rotation="0"><android.widget.CheckBox text="box" bounds="[0,0][10,10]" checked="%v" selected="%v"/></hierarchy>`, checked, selected)
+			elements, platform, err := ParsePageSource(xml)
+			if err != nil || platform != "android" || len(elements) != 1 {
+				t.Fatalf("ParsePageSource = %d elements, %q, %v", len(elements), platform, err)
+			}
+			if elements[0].Checked != checked {
+				t.Errorf("checked=%v selected=%v: Checked = %v", checked, selected, elements[0].Checked)
+			}
+			for _, want := range []bool{true, false} {
+				got := len(FilterBySelector(elements, flow.Selector{Checked: boolPtr(want)}, "android")) == 1
+				if got != (want == checked) {
+					t.Errorf("checked=%v selected=%v: checked: %v matched = %v", checked, selected, want, got)
+				}
+			}
 		}
 	}
 }

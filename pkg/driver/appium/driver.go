@@ -218,6 +218,31 @@ func (d *Driver) GetState() *core.StateSnapshot {
 	}
 }
 
+// readableFields are the selector fields matchesSelector reads, per platform;
+// the iOS source carries no checked and no focused.
+var readableFields = map[string]map[string]bool{
+	"android": flow.SelectorFieldSet(
+		"text", "id", "width", "height", "tolerance",
+		"enabled", "selected", "checked", "focused", "index",
+		"childOf", "below", "above", "leftOf", "rightOf",
+		"containsChild", "containsDescendants", "insideOf",
+	),
+	"ios": flow.SelectorFieldSet(
+		"text", "id", "width", "height", "tolerance", "enabled", "selected", "index",
+		"childOf", "below", "above", "leftOf", "rightOf",
+		"containsChild", "containsDescendants", "insideOf",
+	),
+}
+
+// ReadableSelectorFields implements core.Driver.
+func (d *Driver) ReadableSelectorFields() map[string]bool {
+	fields, ok := readableFields[d.platform]
+	if !ok {
+		panic(fmt.Sprintf("appium: no selector fields for platform %q", d.platform))
+	}
+	return fields
+}
+
 // GetPlatformInfo implements core.Driver.
 func (d *Driver) GetPlatformInfo() *core.PlatformInfo {
 	w, h := d.client.ScreenSize()

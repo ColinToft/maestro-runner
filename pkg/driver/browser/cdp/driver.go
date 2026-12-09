@@ -642,6 +642,16 @@ func (d *Driver) GetState() *core.StateSnapshot {
 	}
 }
 
+// readableFields are the selector fields the browser finder matches.
+var readableFields = flow.SelectorFieldSet(
+	"text", "id", "css", "enabled", "selected", "checked", "focused",
+	"placeholder", "role", "textContains", "href", "alt", "title",
+	"name", "testId", "textRegex", "nth", "index",
+)
+
+// ReadableSelectorFields implements core.Driver.
+func (d *Driver) ReadableSelectorFields() map[string]bool { return readableFields }
+
 // GetPlatformInfo returns platform information.
 func (d *Driver) GetPlatformInfo() *core.PlatformInfo {
 	return &core.PlatformInfo{
