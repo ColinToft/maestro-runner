@@ -2302,16 +2302,6 @@ func TestAXNodeToElementWalksUpTextNode(t *testing.T) {
 	}
 }
 
-func TestNewInvalidChromeBin(t *testing.T) {
-	_, err := New(Config{
-		Headless:  true,
-		ChromeBin: "/nonexistent/path/to/chrome",
-	})
-	if err == nil {
-		t.Error("New with invalid ChromeBin should fail")
-	}
-}
-
 func TestCloseNilBrowser(t *testing.T) {
 	d := &Driver{
 		stopCh: make(chan struct{}),
@@ -4651,19 +4641,22 @@ func TestRunBrowserScriptMissingFile(t *testing.T) {
 }
 
 // A profile New creates lives only as long as its browser: closing the
-// driver, or failing anywhere in New, leaves nothing in the temp dir.
+// driver (even after its browser died), or failing anywhere in New, leaves
+// nothing in the temp dir.
 func TestOwnedProfileIsRemovedWithItsBrowser(t *testing.T) {
 	ts := newTestServer()
 	defer ts.Close()
 
 	cases := []struct {
-		name    string
-		cfg     Config
-		wantErr bool
+		name      string
+		cfg       Config
+		wantErr   bool
+		killFirst bool // the browser dies before Close, so Close fails
 	}{
-		{"closed driver", Config{Headless: true, URL: ts.URL}, false},
-		{"New failing after launch", Config{Headless: true, URL: "http://127.0.0.1:1"}, true},
-		{"launch failing", Config{Headless: true, ChromeBin: "/nonexistent/chrome"}, true},
+		{"closed driver", Config{Headless: true, URL: ts.URL}, false, false},
+		{"browser gone before Close", Config{Headless: true, URL: ts.URL}, false, true},
+		{"New failing after launch", Config{Headless: true, URL: "http://127.0.0.1:1"}, true, false},
+		{"launch failing", Config{Headless: true, ChromeBin: "/nonexistent/chrome"}, true, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -4679,8 +4672,11 @@ func TestOwnedProfileIsRemovedWithItsBrowser(t *testing.T) {
 				t.Fatalf("New error = %v, wantErr %v", err, c.wantErr)
 			}
 			if d != nil {
-				if err := d.Close(); err != nil {
-					t.Fatalf("Close: %v", err)
+				if c.killFirst {
+					d.launcher.Kill()
+				}
+				if err := d.Close(); (err != nil) != c.killFirst {
+					t.Fatalf("Close error = %v, want error %v", err, c.killFirst)
 				}
 			}
 			left, err := os.ReadDir(tmp)
