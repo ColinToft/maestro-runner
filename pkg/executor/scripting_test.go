@@ -341,7 +341,7 @@ func TestScriptEngine_EvalCondition(t *testing.T) {
 		{"comparison false", "count > 10", false},
 		{"equality", "count == 5", true},
 		{"string true", "'true'", true},
-		{"string other", "'yes'", false},
+		{"string other", "'yes'", true},
 		{"empty string", "''", false},
 		{"number non-zero", "42", true},
 		{"number zero", "0", false},
@@ -1176,13 +1176,14 @@ func TestExpandStepNeverChangesItsArgument(t *testing.T) {
 	}
 }
 
-// A condition's selectors read the variables as they are at each evaluation:
-// ExpandStep leaves them as written, and every evaluation expands a copy.
+// A condition's selectors and platform read the variables as they are at
+// each evaluation: ExpandStep leaves them as written, and every evaluation
+// expands a copy.
 func TestConditionSelectorsExpandAtEachEvaluation(t *testing.T) {
 	se := NewScriptEngine()
 	defer se.Close()
 	written := func() *flow.Condition {
-		return &flow.Condition{Visible: &flow.Selector{ID: "${X}", Below: &flow.Selector{Text: "${X}"}}, NotVisible: &flow.Selector{ID: "${X}"}}
+		return &flow.Condition{Visible: &flow.Selector{ID: "${X}", Below: &flow.Selector{Text: "${X}"}}, NotVisible: &flow.Selector{ID: "${X}"}, Platform: "${P}"}
 	}
 	when, while, asserted := written(), written(), written()
 	steps := []flow.Step{
@@ -1194,7 +1195,7 @@ func TestConditionSelectorsExpandAtEachEvaluation(t *testing.T) {
 	for _, step := range steps {
 		step = expand(se, step)
 		for _, c := range flow.StepConditions(step) {
-			if c.Visible.ID != "${X}" || c.Visible.Below.Text != "${X}" || c.NotVisible.ID != "${X}" {
+			if c.Visible.ID != "${X}" || c.Visible.Below.Text != "${X}" || c.NotVisible.ID != "${X}" || c.Platform != "${P}" {
 				t.Errorf("%s: ExpandStep changed its condition to %+v", step.Type(), c)
 			}
 		}
@@ -1212,6 +1213,7 @@ func TestConditionSelectorsExpandAtEachEvaluation(t *testing.T) {
 	}}
 	for _, value := range []string{"one", "two"} {
 		se.SetVariable("X", value)
+		se.SetVariable("P", "android")
 		for _, step := range steps {
 			seen = nil
 			var c flow.Condition
@@ -1226,9 +1228,19 @@ func TestConditionSelectorsExpandAtEachEvaluation(t *testing.T) {
 			if want := []string{value, value, value}; !reflect.DeepEqual(seen, want) {
 				t.Errorf("%s with X=%s: driver read %v", step.Type(), value, seen)
 			}
-			if c.Visible.ID != "${X}" {
+			if c.Visible.ID != "${X}" || c.Platform != "${P}" {
 				t.Errorf("%s: evaluation changed its condition to %+v", step.Type(), c)
 			}
+		}
+	}
+
+	// A platform naming another reads no selector.
+	se.SetVariable("P", "ios")
+	for _, step := range steps {
+		seen = nil
+		se.CheckCondition(context.Background(), *flow.StepConditions(step)[0], driver)
+		if len(seen) != 0 {
+			t.Errorf("%s with P=ios: driver read %v", step.Type(), seen)
 		}
 	}
 }
@@ -2226,19 +2238,17 @@ func TestScriptEngine_ExpandStep_RunFlowStep(t *testing.T) {
 		},
 	}
 
-	step = expand(se, step)
+	got := expand(se, step)
 
-	if step.File != "auth.yaml" {
-		t.Errorf("File = %q, want %q", step.File, "auth.yaml")
+	if got.File != "auth.yaml" {
+		t.Errorf("File = %q, want %q", got.File, "auth.yaml")
 	}
-	if step.When.Script != "profile_button !== undefined" {
-		t.Errorf("When.Script = %q, want %q", step.When.Script, "profile_button !== undefined")
+	if got.Env["MODE"] != "production" {
+		t.Errorf("Env[MODE] = %q, want %q", got.Env["MODE"], "production")
 	}
-	if step.When.Platform != "production" {
-		t.Errorf("When.Platform = %q, want %q", step.When.Platform, "production")
-	}
-	if step.Env["MODE"] != "production" {
-		t.Errorf("Env[MODE] = %q, want %q", step.Env["MODE"], "production")
+	// The condition is expanded where it is evaluated, not with the step.
+	if !reflect.DeepEqual(got.When, step.When) {
+		t.Errorf("When = %+v, want it unexpanded: %+v", got.When, step.When)
 	}
 }
 
@@ -2285,5 +2295,48 @@ func TestConditionTimeout_SelectorOverride(t *testing.T) {
 	cond := flow.Condition{Visible: &flow.Selector{ID: "x", Timeout: 4000}}
 	if got := conditionTimeout(cond, cond.Visible); got != 4000 {
 		t.Errorf("conditionTimeout() = %d, want sel.Timeout 4000", got)
+	}
+}
+
+// A condition's value holds by Maestro's rule (Orchestra.evaluateCondition):
+// blank, "false" in any case, exactly "undefined" or "null", and a number
+// equal to 0 are false; everything else is true.
+func TestConditionHoldsFollowsMaestro(t *testing.T) {
+	cases := map[string]bool{
+		"": false, " ": false, "\t\n": false,
+		"false": false, "FALSE": false, "False": false,
+		"undefined": false, "null": false,
+		"0": false, "0.0": false, "-0": false, "+0": false, ".0": false, "0e5": false, "-0.0e-3": false,
+		"true": true, "1": true, "-1": true, "0.5": true, "1e-9": true, "yes": true, "no": true,
+		"NaN": true, "Infinity": true, "NULL": true, "Null": true, "UNDEFINED": true, "Undefined": true,
+		" false": true, "00x": true, "0 ": true, "[object Object]": true,
+	}
+	for value, want := range cases {
+		if got := conditionHolds(value); got != want {
+			t.Errorf("conditionHolds(%q) = %v, want %v", value, got, want)
+		}
+	}
+}
+
+// A script's JavaScript value reaches the rule as JavaScript's String() of it.
+func TestEvalConditionReadsTheJSStringOfTheValue(t *testing.T) {
+	cases := map[string]bool{
+		"${undefined}": false, "${null}": false, "${false}": false, "${true}": true,
+		"${0}": false, "${-0}": false, "${0.0}": false, "${1}": true, "${-1}": true, "${0/0}": true,
+		"${''}": false, "${' '}": false, "${'false'}": false, "${'FALSE'}": false,
+		"${'1'}": true, "${'0'}": false, "${'yes'}": true, "${'null'}": false, "${'NULL'}": true,
+		"${output.missing}": false, "${[]}": false, "${[0]}": false, "${[1]}": true, "${({})}": true,
+	}
+	for script, want := range cases {
+		se := NewScriptEngine()
+		got, err := se.EvalCondition(script)
+		se.Close()
+		if err != nil {
+			t.Errorf("EvalCondition(%q) error = %v", script, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("EvalCondition(%q) = %v, want %v", script, got, want)
+		}
 	}
 }

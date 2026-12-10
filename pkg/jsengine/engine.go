@@ -366,6 +366,19 @@ func (e *Engine) Eval(script string) (interface{}, error) {
 	return result.Export(), nil
 }
 
+// EvalToJSString evaluates a JavaScript expression and returns JavaScript's
+// String() of its value: "undefined", "null", "false", "0" and so on.
+func (e *Engine) EvalToJSString(script string) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	result, err := e.runtime.RunString(script)
+	if err != nil {
+		return "", fmt.Errorf("JS eval error: %w", err)
+	}
+	return result.String(), nil
+}
+
 // EvalString evaluates a JavaScript expression and returns string result
 func (e *Engine) EvalString(script string) (string, error) {
 	result, err := e.Eval(script)
