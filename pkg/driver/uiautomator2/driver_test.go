@@ -2884,7 +2884,7 @@ func TestSimpleSelectorWithIndex(t *testing.T) {
 				Text:  "SuperRoach",
 				Index: tt.index,
 			}
-			_, info, err := driver.findElementByPageSourceOnce(sel)
+			info, err := driver.pageSource().Find(sel)
 			if tt.expectedY < 0 {
 				if err == nil {
 					t.Fatalf("expected an error for index %s, got Y=%d", tt.index, info.Bounds.Y)
@@ -2923,7 +2923,7 @@ func TestSimpleSelectorWithIDAndIndex(t *testing.T) {
 		ID:    "item",
 		Index: "1",
 	}
-	_, info, err := driver.findElementByPageSourceOnce(sel)
+	info, err := driver.pageSource().Find(sel)
 	if err != nil {
 		t.Fatalf("expected success, got error: %v", err)
 	}

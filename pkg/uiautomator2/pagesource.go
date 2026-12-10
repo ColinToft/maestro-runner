@@ -9,11 +9,10 @@ import (
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
-	"github.com/devicelab-dev/maestro-runner/pkg/uiautomator2"
 )
 
-// ParsedElement represents an element from page source XML.
-type ParsedElement struct {
+// parsedElement represents an element from page source XML.
+type parsedElement struct {
 	Text        string
 	ResourceID  string
 	ContentDesc string
@@ -26,25 +25,23 @@ type ParsedElement struct {
 	Focused     bool
 	Displayed   bool
 	Clickable   bool
-	Scrollable  bool
-	Children    []*ParsedElement
-	Parent      *ParsedElement // parent element for clickable lookup
+	Children    []*parsedElement
+	Parent      *parsedElement // parent element for clickable lookup
 	Depth       int            // depth in hierarchy (for deepestMatchingElement)
 }
 
-// ParsePageSource parses Android UI hierarchy XML into elements.
-// Supports both formats:
-// - UIAutomator dump: uses class name as element tag (e.g., <android.widget.FrameLayout>)
-// - Appium format: uses <node> elements
-func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
+// parsePageSource parses Android UI hierarchy XML into elements, from
+// either a UIAutomator dump (the class name as the tag) or Appium's
+// <node> elements.
+func parsePageSource(xmlData string) ([]*parsedElement, error) {
 	// Use a flexible decoder that handles any element names
 	decoder := xml.NewDecoder(strings.NewReader(xmlData))
 
-	var elements []*ParsedElement
+	var elements []*parsedElement
 	foundHierarchy := false
-	var parseElement func() (*ParsedElement, error)
+	var parseElement func() (*parsedElement, error)
 
-	parseElement = func() (*ParsedElement, error) {
+	parseElement = func() (*parsedElement, error) {
 		for {
 			token, err := decoder.Token()
 			if err != nil {
@@ -59,10 +56,8 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 					continue
 				}
 
-				// Parse attributes
-				elem := &ParsedElement{
-					ClassName: t.Name.Local, // Class name is the element tag
-				}
+				// An element is displayed unless it says displayed="false".
+				elem := &parsedElement{ClassName: t.Name.Local, Displayed: true}
 
 				for _, attr := range t.Attr {
 					switch attr.Name.Local {
@@ -75,7 +70,7 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 					case "hint":
 						elem.HintText = attr.Value
 					case "class":
-						elem.ClassName = attr.Value // Override if class attr exists
+						elem.ClassName = attr.Value // overrides the tag
 					case "bounds":
 						elem.Bounds = parseBounds(attr.Value)
 					case "enabled":
@@ -90,8 +85,6 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 						elem.Displayed = attr.Value != "false"
 					case "clickable":
 						elem.Clickable = attr.Value == "true"
-					case "scrollable":
-						elem.Scrollable = attr.Value == "true"
 					}
 				}
 
@@ -141,10 +134,10 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 	return elements, nil
 }
 
-// flattenElement flattens a tree of elements into a list, setting depth and parent.
-func flattenElement(elem *ParsedElement, depth int) []*ParsedElement {
+// flattenElement flattens a tree into a list, setting depth and parent.
+func flattenElement(elem *parsedElement, depth int) []*parsedElement {
 	elem.Depth = depth
-	result := []*ParsedElement{elem}
+	result := []*parsedElement{elem}
 	for _, child := range elem.Children {
 		child.Parent = elem // Set parent reference
 		result = append(result, flattenElement(child, depth+1)...)
@@ -175,22 +168,9 @@ func parseBounds(s string) core.Bounds {
 	}
 }
 
-// FilterOutOfBounds removes elements that are less than 10% visible on screen.
-// This matches Maestro's filterOutOfBounds behavior — page source XML includes
-// elements from the full accessibility tree, not just the visible viewport.
-func FilterOutOfBounds(elements []*ParsedElement, screenWidth, screenHeight int) []*ParsedElement {
-	result := make([]*ParsedElement, 0, len(elements))
-	for _, e := range elements {
-		if e.Bounds.VisiblePercentage(screenWidth, screenHeight) >= 0.1 {
-			result = append(result, e)
-		}
-	}
-	return result
-}
-
-// FilterBySelector filters elements by non-relative selector properties.
-func FilterBySelector(elements []*ParsedElement, sel flow.Selector) []*ParsedElement {
-	var result []*ParsedElement
+// filterBySelector filters elements by non-relative selector properties.
+func filterBySelector(elements []*parsedElement, sel flow.Selector) []*parsedElement {
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		if !matchesSelector(elem, sel) {
@@ -202,7 +182,7 @@ func FilterBySelector(elements []*ParsedElement, sel flow.Selector) []*ParsedEle
 	return result
 }
 
-func matchesSelector(elem *ParsedElement, sel flow.Selector) bool {
+func matchesSelector(elem *parsedElement, sel flow.Selector) bool {
 	// Text matching - supports regex patterns and literal contains
 	// Checks text, content-desc (accessibility text), and hint text
 	if sel.Text != "" {
@@ -263,8 +243,8 @@ func withinTolerance(actual, expected, tolerance int) bool {
 	return diff <= tolerance
 }
 
-// matchesID checks if an ID pattern matches the given resource ID.
-// Always tries regex matching first; falls back to substring contains on compile error.
+// matchesID matches id against pattern as a regex, or as a substring when
+// pattern does not compile.
 func matchesID(pattern, id string) bool {
 	re, err := regexp.Compile(pattern)
 	if err != nil {
@@ -273,13 +253,12 @@ func matchesID(pattern, id string) bool {
 	return re.MatchString(id)
 }
 
-// matchesText checks if pattern matches the element's text, content-desc, or hint.
-// If pattern looks like a regex (contains metacharacters), use regex matching.
-// Otherwise, use case-insensitive contains matching.
-// This matches Maestro's behavior: it checks text, hintText, and accessibilityText.
+// matchesText matches pattern against an element's text, content-desc or
+// hint, as Maestro does: as a regex when it looks like one, else as a
+// case-insensitive substring.
 func matchesText(pattern, text, contentDesc, hintText string) bool {
 	// Check if pattern looks like a regex
-	if uiautomator2.LooksLikeRegex(pattern) {
+	if LooksLikeRegex(pattern) {
 		re, err := regexp.Compile("(?i)" + pattern)
 		if err != nil {
 			// Invalid regex - fall back to literal matching
@@ -328,10 +307,10 @@ func containsIgnoreCase(s, substr string) bool {
 
 // Position filter functions
 
-// FilterBelow returns elements below the anchor element.
-func FilterBelow(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
+// filterBelow returns elements below the anchor element.
+func filterBelow(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
 	anchorBottom := anchor.Bounds.Y + anchor.Bounds.Height
-	var result []*ParsedElement
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		// Element's top must be below anchor's bottom
@@ -345,10 +324,10 @@ func FilterBelow(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElem
 	return result
 }
 
-// FilterAbove returns elements above the anchor element.
-func FilterAbove(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
+// filterAbove returns elements above the anchor element.
+func filterAbove(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
 	anchorTop := anchor.Bounds.Y
-	var result []*ParsedElement
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		// Element's bottom must be above anchor's top
@@ -363,10 +342,10 @@ func FilterAbove(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElem
 	return result
 }
 
-// FilterLeftOf returns elements left of the anchor element.
-func FilterLeftOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
+// filterLeftOf returns elements left of the anchor element.
+func filterLeftOf(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
 	anchorLeft := anchor.Bounds.X
-	var result []*ParsedElement
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		// Element's right must be left of anchor's left
@@ -380,10 +359,10 @@ func FilterLeftOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedEle
 	return result
 }
 
-// FilterRightOf returns elements right of the anchor element.
-func FilterRightOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
+// filterRightOf returns elements right of the anchor element.
+func filterRightOf(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
 	anchorRight := anchor.Bounds.X + anchor.Bounds.Width
-	var result []*ParsedElement
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		// Element's left must be right of anchor's right
@@ -396,10 +375,10 @@ func FilterRightOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedEl
 	return result
 }
 
-// FilterChildOf returns elements that are children of anchor.
-func FilterChildOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
+// filterChildOf returns elements that are children of anchor.
+func filterChildOf(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
 	// Element must be fully inside anchor bounds
-	var result []*ParsedElement
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		if isInside(elem.Bounds, anchor.Bounds) {
@@ -410,9 +389,9 @@ func FilterChildOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedEl
 	return result
 }
 
-// FilterContainsChild returns elements that contain anchor as child.
-func FilterContainsChild(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
-	var result []*ParsedElement
+// filterContainsChild returns elements that contain anchor as child.
+func filterContainsChild(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		if isInside(anchor.Bounds, elem.Bounds) {
@@ -423,10 +402,10 @@ func FilterContainsChild(elements []*ParsedElement, anchor *ParsedElement) []*Pa
 	return result
 }
 
-// FilterInsideOf returns elements whose center point is inside anchor bounds.
+// filterInsideOf returns elements whose center point is inside anchor bounds.
 // Different from ChildOf - uses visual center containment, not full bounds.
-func FilterInsideOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
-	var result []*ParsedElement
+func filterInsideOf(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		if elem.Bounds.CenterInside(anchor.Bounds) {
@@ -445,7 +424,7 @@ func isInside(inner, outer core.Bounds) bool {
 }
 
 // Simple sorting by distance (not using sort package to keep it simple)
-func sortByDistanceY(elements []*ParsedElement, refY int) {
+func sortByDistanceY(elements []*parsedElement, refY int) {
 	for i := 0; i < len(elements); i++ {
 		for j := i + 1; j < len(elements); j++ {
 			distI := elements[i].Bounds.Y - refY
@@ -457,7 +436,7 @@ func sortByDistanceY(elements []*ParsedElement, refY int) {
 	}
 }
 
-func sortByDistanceYReverse(elements []*ParsedElement, refY int) {
+func sortByDistanceYReverse(elements []*parsedElement, refY int) {
 	for i := 0; i < len(elements); i++ {
 		for j := i + 1; j < len(elements); j++ {
 			distI := refY - (elements[i].Bounds.Y + elements[i].Bounds.Height)
@@ -469,7 +448,7 @@ func sortByDistanceYReverse(elements []*ParsedElement, refY int) {
 	}
 }
 
-func sortByDistanceX(elements []*ParsedElement, refX int) {
+func sortByDistanceX(elements []*parsedElement, refX int) {
 	for i := 0; i < len(elements); i++ {
 		for j := i + 1; j < len(elements); j++ {
 			distI := elements[i].Bounds.X - refX
@@ -481,7 +460,7 @@ func sortByDistanceX(elements []*ParsedElement, refX int) {
 	}
 }
 
-func sortByDistanceXReverse(elements []*ParsedElement, refX int) {
+func sortByDistanceXReverse(elements []*parsedElement, refX int) {
 	for i := 0; i < len(elements); i++ {
 		for j := i + 1; j < len(elements); j++ {
 			distI := refX - (elements[i].Bounds.X + elements[i].Bounds.Width)
@@ -493,10 +472,10 @@ func sortByDistanceXReverse(elements []*ParsedElement, refX int) {
 	}
 }
 
-// FilterContainsDescendants returns elements that contain ALL specified descendants.
-// Each descendant selector must match at least one child within the element's bounds.
-func FilterContainsDescendants(elements []*ParsedElement, allElements []*ParsedElement, descendants []*flow.Selector) []*ParsedElement {
-	var result []*ParsedElement
+// filterContainsDescendants returns the elements whose bounds hold a match
+// for every descendant selector.
+func filterContainsDescendants(elements []*parsedElement, allElements []*parsedElement, descendants []*flow.Selector) []*parsedElement {
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		if containsAllDescendants(elem, allElements, descendants) {
@@ -507,7 +486,7 @@ func FilterContainsDescendants(elements []*ParsedElement, allElements []*ParsedE
 	return result
 }
 
-func containsAllDescendants(parent *ParsedElement, allElements []*ParsedElement, descendants []*flow.Selector) bool {
+func containsAllDescendants(parent *parsedElement, allElements []*parsedElement, descendants []*flow.Selector) bool {
 	for _, descSel := range descendants {
 		found := false
 		for _, elem := range allElements {
@@ -524,9 +503,9 @@ func containsAllDescendants(parent *ParsedElement, allElements []*ParsedElement,
 	return true
 }
 
-// DeepestMatchingElement returns the element with the highest depth (deepest in hierarchy).
-// This helps avoid tapping on container elements when a more specific child matches.
-func DeepestMatchingElement(elements []*ParsedElement) *ParsedElement {
+// deepestMatchingElement returns the deepest element, so a tap prefers the
+// most specific match to its containers.
+func deepestMatchingElement(elements []*parsedElement) *parsedElement {
 	if len(elements) == 0 {
 		return nil
 	}
@@ -540,10 +519,10 @@ func DeepestMatchingElement(elements []*ParsedElement) *ParsedElement {
 	return deepest
 }
 
-// SortClickableFirst reorders elements to prioritize clickable ones.
+// sortClickableFirst reorders elements to prioritize clickable ones.
 // Clickable elements come first, maintaining relative order within each group.
-func SortClickableFirst(elements []*ParsedElement) []*ParsedElement {
-	var clickable, nonClickable []*ParsedElement
+func sortClickableFirst(elements []*parsedElement) []*parsedElement {
+	var clickable, nonClickable []*parsedElement
 
 	for _, elem := range elements {
 		if elem.Clickable {
@@ -556,46 +535,10 @@ func SortClickableFirst(elements []*ParsedElement) []*ParsedElement {
 	return append(clickable, nonClickable...)
 }
 
-// FilterScrollable returns only scrollable elements from the list.
-// Used to find scrollable containers for swipe operations.
-func FilterScrollable(elements []*ParsedElement) []*ParsedElement {
-	var result []*ParsedElement
-	for _, elem := range elements {
-		if elem.Scrollable && elem.Bounds.Width > 0 && elem.Bounds.Height > 0 {
-			result = append(result, elem)
-		}
-	}
-	return result
-}
-
-// FindLargestScrollable returns the scrollable element with the largest area.
-// Returns nil if no scrollable elements are found.
-func FindLargestScrollable(elements []*ParsedElement) *ParsedElement {
-	scrollables := FilterScrollable(elements)
-	if len(scrollables) == 0 {
-		return nil
-	}
-
-	largest := scrollables[0]
-	largestArea := largest.Bounds.Width * largest.Bounds.Height
-
-	for _, elem := range scrollables[1:] {
-		area := elem.Bounds.Width * elem.Bounds.Height
-		if area > largestArea {
-			largest = elem
-			largestArea = area
-		}
-	}
-
-	return largest
-}
-
-// GetClickableElement returns the element to tap on.
-// If the element itself is clickable, returns it.
-// If not clickable, walks up the parent chain to find the first clickable parent.
-// Returns the original element if no clickable parent is found.
-// This handles React Native pattern where text nodes aren't clickable but their containers are.
-func GetClickableElement(elem *ParsedElement) *ParsedElement {
+// getClickableElement returns the element a tap on elem lands on: elem
+// when clickable, else its nearest clickable ancestor (React Native text
+// sits in a clickable container), else elem.
+func getClickableElement(elem *parsedElement) *parsedElement {
 	if elem == nil {
 		return nil
 	}
@@ -618,36 +561,89 @@ func GetClickableElement(elem *ParsedElement) *ParsedElement {
 	return elem
 }
 
+// PageSource resolves selectors in a UiAutomator2 server's page source.
+type PageSource struct {
+	// Source fetches the page source XML.
+	Source func() (string, error)
+	// SkipHidden leaves elements marked displayed="false" out of the tree.
+	SkipHidden bool
+	// ScreenSize, when it answers, leaves out of the tree every element
+	// less than 10% on screen.
+	ScreenSize func() (width, height int, err error)
+}
+
+// Find resolves sel, relative or not, in one page source fetch. The info
+// carries the bounds of the match's clickable parent, where a tap lands.
+func (p PageSource) Find(sel flow.Selector) (*core.ElementInfo, error) {
+	source, err := p.Source()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get page source: %w", err)
+	}
+	elements, err := parsePageSource(source)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse page source: %w", err)
+	}
+	selected, err := flow.Resolve(pageTree(p.keep(elements)), sel)
+	if err != nil {
+		return nil, err
+	}
+	return &core.ElementInfo{
+		Text:    selected.Text,
+		Bounds:  getClickableElement(selected).Bounds,
+		Enabled: selected.Enabled,
+		Visible: selected.Displayed,
+	}, nil
+}
+
+// keep is the elements p leaves in the tree.
+func (p PageSource) keep(elements []*parsedElement) []*parsedElement {
+	onScreen := func(*parsedElement) bool { return true }
+	if p.ScreenSize != nil {
+		if width, height, err := p.ScreenSize(); err == nil {
+			onScreen = func(e *parsedElement) bool {
+				return e.Bounds.VisiblePercentage(width, height) >= 0.1
+			}
+		}
+	}
+	kept := make([]*parsedElement, 0, len(elements))
+	for _, e := range elements {
+		if (!p.SkipHidden || e.Displayed) && onScreen(e) {
+			kept = append(kept, e)
+		}
+	}
+	return kept
+}
+
 // pageTree is a parsed page source as flow.Resolve reads it.
-type pageTree []*ParsedElement
+type pageTree []*parsedElement
 
-func (t pageTree) Match(sel flow.Selector) []*ParsedElement { return FilterBySelector(t, sel) }
+func (t pageTree) Match(sel flow.Selector) []*parsedElement { return filterBySelector(t, sel) }
 
-func (t pageTree) ContainsDescendants(candidates []*ParsedElement, descendants []*flow.Selector) []*ParsedElement {
-	return FilterContainsDescendants(candidates, t, descendants)
+func (t pageTree) ContainsDescendants(candidates []*parsedElement, descendants []*flow.Selector) []*parsedElement {
+	return filterContainsDescendants(candidates, t, descendants)
 }
 
 // Pick prefers clickable candidates, then the deepest one when no index is set.
-func (t pageTree) Pick(candidates []*ParsedElement, index string) (*ParsedElement, error) {
-	return flow.SelectByIndex(SortClickableFirst(candidates), index, DeepestMatchingElement)
+func (t pageTree) Pick(candidates []*parsedElement, index string) (*parsedElement, error) {
+	return flow.SelectByIndex(sortClickableFirst(candidates), index, deepestMatchingElement)
 }
 
-func (t pageTree) Relate(candidates []*ParsedElement, anchor *ParsedElement, r flow.Relation) []*ParsedElement {
+func (t pageTree) Relate(candidates []*parsedElement, anchor *parsedElement, r flow.Relation) []*parsedElement {
 	switch r {
 	case flow.RelBelow:
-		return FilterBelow(candidates, anchor)
+		return filterBelow(candidates, anchor)
 	case flow.RelAbove:
-		return FilterAbove(candidates, anchor)
+		return filterAbove(candidates, anchor)
 	case flow.RelLeftOf:
-		return FilterLeftOf(candidates, anchor)
+		return filterLeftOf(candidates, anchor)
 	case flow.RelRightOf:
-		return FilterRightOf(candidates, anchor)
+		return filterRightOf(candidates, anchor)
 	case flow.RelChildOf:
-		return FilterChildOf(candidates, anchor)
+		return filterChildOf(candidates, anchor)
 	case flow.RelContainsChild:
-		return FilterContainsChild(candidates, anchor)
+		return filterContainsChild(candidates, anchor)
 	case flow.RelInsideOf:
-		return FilterInsideOf(candidates, anchor)
+		return filterInsideOf(candidates, anchor)
 	default:
 		panic(fmt.Sprintf("uiautomator2: unknown relation %d", r))
 	}

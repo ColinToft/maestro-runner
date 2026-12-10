@@ -167,7 +167,7 @@ func TestLaunchAppShellResolveActivity(t *testing.T) {
 	shell := &shellMock{
 		responses: map[string]string{
 			"getprop ro.build.version.sdk": "30",
-			"resolve-activity":            "com.example.app/.MainActivity",
+			"resolve-activity":             "com.example.app/.MainActivity",
 		},
 		fallback: "Success",
 	}
@@ -220,7 +220,7 @@ func TestLaunchAppShellAmStartForOlderAPI(t *testing.T) {
 	shell := &shellMock{
 		responses: map[string]string{
 			"getprop ro.build.version.sdk": "25",
-			"resolve-activity":            "com.example.app/.MainActivity",
+			"resolve-activity":             "com.example.app/.MainActivity",
 		},
 		fallback: "Success",
 	}
@@ -284,7 +284,7 @@ func TestLaunchAppMonkeyFallbackResolveFailed(t *testing.T) {
 	shell := &shellMock{
 		responses: map[string]string{
 			"getprop ro.build.version.sdk": "30",
-			"resolve-activity":            "No activity found",
+			"resolve-activity":             "No activity found",
 		},
 		errors: map[string]error{
 			"dumpsys package": fmt.Errorf("dumpsys failed"),
@@ -316,7 +316,7 @@ func TestLaunchAppMonkeyAborted(t *testing.T) {
 	shell := &shellMock{
 		responses: map[string]string{
 			"getprop ro.build.version.sdk": "30",
-			"resolve-activity":            "No activity found",
+			"resolve-activity":             "No activity found",
 			"monkey":                       "monkey aborted",
 		},
 		errors: map[string]error{
@@ -389,7 +389,7 @@ func TestLaunchAppDumpsysFallbackWithArgs(t *testing.T) {
 	shell := &shellMock{
 		responses: map[string]string{
 			"getprop ro.build.version.sdk": "30",
-			"resolve-activity":            "No activity found",
+			"resolve-activity":             "No activity found",
 			"dumpsys package": "com.example.app/.MainActivity filter abc123\n" +
 				"  Action: \"android.intent.action.MAIN\"\n" +
 				"  Category: \"android.intent.category.LAUNCHER\"\n",
@@ -425,7 +425,7 @@ func TestLaunchAppDotPrefixRetry(t *testing.T) {
 	shell := &shellMock{
 		responses: map[string]string{
 			"getprop ro.build.version.sdk": "30",
-			"resolve-activity":            "com.example.app/MainActivity",
+			"resolve-activity":             "com.example.app/MainActivity",
 		},
 		fallback: "Success",
 	}
@@ -2839,90 +2839,6 @@ func TestScreenSizeZeroDimensions(t *testing.T) {
 }
 
 // ============================================================================
-// findScrollableElement Tests
-// ============================================================================
-
-func TestFindScrollableElementSingleScrollable(t *testing.T) {
-	client := &MockUIA2Client{
-		sourceData: `<hierarchy rotation="0">
-			<node class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">
-				<node class="android.widget.ScrollView" scrollable="true" bounds="[0,100][1080,2000]"
-					text="" resource-id="" content-desc="" enabled="true" displayed="true" clickable="false"/>
-			</node>
-		</hierarchy>`,
-	}
-	driver := &Driver{client: client}
-
-	info, count := driver.findScrollableElement(500)
-
-	if info == nil {
-		t.Fatal("expected scrollable element info, got nil")
-	}
-	if count != 1 {
-		t.Errorf("expected count 1, got %d", count)
-	}
-	if info.Bounds.Width != 1080 || info.Bounds.Height != 1900 {
-		t.Errorf("expected bounds 1080x1900, got %dx%d", info.Bounds.Width, info.Bounds.Height)
-	}
-}
-
-func TestFindScrollableElementNoneFound(t *testing.T) {
-	client := &MockUIA2Client{
-		sourceData: `<hierarchy rotation="0">
-			<node class="android.widget.FrameLayout" bounds="[0,0][1080,2400]"
-				text="" resource-id="" content-desc="" enabled="true" displayed="true"/>
-		</hierarchy>`,
-	}
-	driver := &Driver{client: client}
-
-	info, count := driver.findScrollableElement(200)
-
-	if info != nil {
-		t.Errorf("expected nil info, got %+v", info)
-	}
-	if count != 0 {
-		t.Errorf("expected count 0, got %d", count)
-	}
-}
-
-func TestFindScrollableElementMultipleScrollables(t *testing.T) {
-	client := &MockUIA2Client{
-		sourceData: `<hierarchy rotation="0">
-			<node class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">
-				<node class="android.widget.ScrollView" scrollable="true" bounds="[0,0][200,200]"
-					text="" resource-id="" content-desc="" enabled="true" displayed="true" clickable="false"/>
-				<node class="android.widget.ScrollView" scrollable="true" bounds="[0,200][1080,2400]"
-					text="" resource-id="" content-desc="" enabled="true" displayed="true" clickable="false"/>
-			</node>
-		</hierarchy>`,
-	}
-	driver := &Driver{client: client}
-
-	info, count := driver.findScrollableElement(500)
-
-	if info == nil {
-		t.Fatal("expected scrollable element info, got nil")
-	}
-	if count != 2 {
-		t.Errorf("expected count 2, got %d", count)
-	}
-}
-
-func TestFindScrollableElementSourceError(t *testing.T) {
-	client := &MockUIA2Client{sourceErr: errors.New("source failed")}
-	driver := &Driver{client: client}
-
-	info, count := driver.findScrollableElement(200)
-
-	if info != nil {
-		t.Errorf("expected nil info, got %+v", info)
-	}
-	if count != 0 {
-		t.Errorf("expected count 0, got %d", count)
-	}
-}
-
-// ============================================================================
 // waitUntil Tests
 // ============================================================================
 
@@ -3887,11 +3803,11 @@ func TestResolveLauncherActivity(t *testing.T) {
 
 func TestLaunchWithMonkey(t *testing.T) {
 	tests := []struct {
-		name    string
-		appID   string
-		output  string
-		err     error
-		wantOK  bool
+		name   string
+		appID  string
+		output string
+		err    error
+		wantOK bool
 	}{
 		{
 			name:   "successful launch",
@@ -3946,7 +3862,7 @@ func TestLaunchAppViaShellWithArgTypes(t *testing.T) {
 	shell := &shellMock{
 		responses: map[string]string{
 			"getprop ro.build.version.sdk": "30",
-			"resolve-activity":            "com.example.app/.MainActivity",
+			"resolve-activity":             "com.example.app/.MainActivity",
 		},
 		fallback: "Success",
 	}
@@ -3955,7 +3871,7 @@ func TestLaunchAppViaShellWithArgTypes(t *testing.T) {
 	// Test with multiple argument types
 	args := map[string]interface{}{
 		"stringKey": "stringValue",
-		"intKey":    float64(42),    // JSON unmarshals numbers as float64
+		"intKey":    float64(42), // JSON unmarshals numbers as float64
 		"floatKey":  float64(3.14),
 		"boolKey":   true,
 	}
@@ -3998,8 +3914,8 @@ func TestLaunchAppViaShellAmStartError(t *testing.T) {
 	shell := &shellMock{
 		responses: map[string]string{
 			"getprop ro.build.version.sdk": "30",
-			"resolve-activity":            "com.example.app/.MainActivity",
-			"am start-activity":           "Error: Activity not started",
+			"resolve-activity":             "com.example.app/.MainActivity",
+			"am start-activity":            "Error: Activity not started",
 			"monkey":                       "Events injected: 1",
 		},
 		fallback: "",
@@ -4018,8 +3934,8 @@ func TestLaunchAppViaShellAmStartErrorWithArgs(t *testing.T) {
 	shell := &shellMock{
 		responses: map[string]string{
 			"getprop ro.build.version.sdk": "30",
-			"resolve-activity":            "com.example.app/.MainActivity",
-			"am start-activity":           "Error: Activity not started",
+			"resolve-activity":             "com.example.app/.MainActivity",
+			"am start-activity":            "Error: Activity not started",
 		},
 		fallback: "",
 	}

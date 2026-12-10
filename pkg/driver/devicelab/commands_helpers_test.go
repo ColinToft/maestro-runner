@@ -352,16 +352,16 @@ func TestScrollByAdb_ShellError(t *testing.T) {
 // so unused methods retain their no-op behavior.
 type trackingClient struct {
 	*mockDeviceLabClient
-	backCalls       int
-	pressKeyCodes   []int
-	clipboardText   string
-	orientation     string
-	screenshotData  []byte
-	screenshotErr   error
-	setClipErr      error
-	setOrientErr    error
-	backErr         error
-	pressKeyErr     error
+	backCalls      int
+	pressKeyCodes  []int
+	clipboardText  string
+	orientation    string
+	screenshotData []byte
+	screenshotErr  error
+	setClipErr     error
+	setOrientErr   error
+	backErr        error
+	pressKeyErr    error
 }
 
 func newTrackingClient() *trackingClient {
@@ -1522,10 +1522,12 @@ type richClient struct {
 	applySettErr error
 }
 
-func (r *richClient) Source() (string, error)                            { return r.source, r.sourceErr }
-func (r *richClient) GetOrientation() (string, error)                    { return r.orientation, nil }
-func (r *richClient) GetClipboard() (string, error)                      { return r.clipboard, nil }
-func (r *richClient) WaitForSettle(timeoutMs, quietMs int) (bool, error) { return r.settleQuiet, r.settleErr }
+func (r *richClient) Source() (string, error)         { return r.source, r.sourceErr }
+func (r *richClient) GetOrientation() (string, error) { return r.orientation, nil }
+func (r *richClient) GetClipboard() (string, error)   { return r.clipboard, nil }
+func (r *richClient) WaitForSettle(timeoutMs, quietMs int) (bool, error) {
+	return r.settleQuiet, r.settleErr
+}
 func (r *richClient) SetAppiumSettings(settings map[string]interface{}) error {
 	return r.applySettErr
 }
@@ -1686,8 +1688,8 @@ type scriptedClient struct {
 	activeElementReturn *uiautomator2.Element
 	activeElementErr    error
 
-	sendKeyActionsCalls   []string
-	sendKeyActionsErr     error
+	sendKeyActionsCalls []string
+	sendKeyActionsErr   error
 }
 
 func (s *scriptedClient) FindElement(strategy, selector string) (*uiautomator2.Element, error) {
@@ -2105,14 +2107,14 @@ func TestScroll_NoScreenSize(t *testing.T) {
 
 type appLifecycleClient struct {
 	*scriptedClient
-	launches             []string
-	forceStops           []string
-	clearAppDatas        []string
-	grantPermsCalls      int
-	launchAppErr         error
-	forceStopErr         error
-	clearAppDataErr      error
-	grantPermissionsErr  error
+	launches            []string
+	forceStops          []string
+	clearAppDatas       []string
+	grantPermsCalls     int
+	launchAppErr        error
+	forceStopErr        error
+	clearAppDataErr     error
+	grantPermissionsErr error
 }
 
 func (a *appLifecycleClient) LaunchApp(id string, args map[string]interface{}) error {
@@ -2359,36 +2361,6 @@ func TestTravel_ShellError(t *testing.T) {
 }
 
 // =============================================================================
-// pageTree.Relate
-// =============================================================================
-
-func TestPageTreeRelateAppliesEachRelation(t *testing.T) {
-	anchor := makeElement(0, 100, 50, 50, 0)
-	below := makeElement(0, 200, 10, 10, 0)
-	above := makeElement(0, 50, 10, 10, 0)
-	elems := []*ParsedElement{below, above}
-
-	cases := []struct {
-		ft     flow.Relation
-		expect int
-	}{
-		{flow.RelBelow, 1},         // only "below"
-		{flow.RelAbove, 1},         // only "above"
-		{flow.RelLeftOf, 0},        // none have a smaller right edge than anchor.left=0
-		{flow.RelRightOf, 0},
-		{flow.RelChildOf, 0},
-		{flow.RelContainsChild, 0},
-		{flow.RelInsideOf, 0},
-	}
-	for _, c := range cases {
-		got := pageTree(elems).Relate(elems, anchor, c.ft)
-		if len(got) != c.expect {
-			t.Errorf("filter %v: got %d results, want %d", c.ft, len(got), c.expect)
-		}
-	}
-}
-
-// =============================================================================
 // successResult / errorResult — tiny wrappers
 // =============================================================================
 
@@ -2403,63 +2375,6 @@ func TestSuccessAndErrorResult(t *testing.T) {
 	e := errorResult(err, "oops")
 	if e.Success || e.Message != "oops" || e.Error != err {
 		t.Errorf("errorResult: %+v", e)
-	}
-}
-
-// =============================================================================
-// findScrollableElement — uses client.Source() XML
-// =============================================================================
-
-func TestFindScrollableElement_Single(t *testing.T) {
-	src := `<?xml version="1.0" encoding="UTF-8"?>
-<hierarchy>
-  <node class="android.widget.ScrollView" scrollable="true" bounds="[0,100][1080,2300]"/>
-</hierarchy>`
-	client := &richClient{trackingClient: newTrackingClient(), source: src}
-	driver := New(client, &core.PlatformInfo{}, &mockShell{})
-	info, count := driver.findScrollableElement(1000)
-	if count != 1 {
-		t.Errorf("expected 1 scrollable, got %d", count)
-	}
-	if info == nil || info.Bounds.Width == 0 {
-		t.Errorf("expected non-nil bounds, got %+v", info)
-	}
-}
-
-func TestFindScrollableElement_MultipleReturnsLargest(t *testing.T) {
-	src := `<?xml version="1.0" encoding="UTF-8"?>
-<hierarchy>
-  <node class="android.widget.ScrollView" scrollable="true" bounds="[0,0][100,100]"/>
-  <node class="android.widget.ScrollView" scrollable="true" bounds="[0,0][500,500]"/>
-</hierarchy>`
-	client := &richClient{trackingClient: newTrackingClient(), source: src}
-	driver := New(client, &core.PlatformInfo{}, &mockShell{})
-	info, count := driver.findScrollableElement(1000)
-	if count != 2 {
-		t.Errorf("expected 2 scrollables, got %d", count)
-	}
-	if info == nil || info.Bounds.Width != 500 {
-		t.Errorf("expected largest (500x500), got %+v", info)
-	}
-}
-
-func TestFindScrollableElement_None(t *testing.T) {
-	src := `<?xml version="1.0" encoding="UTF-8"?><hierarchy><node bounds="[0,0][10,10]"/></hierarchy>`
-	client := &richClient{trackingClient: newTrackingClient(), source: src}
-	driver := New(client, &core.PlatformInfo{}, &mockShell{})
-	// Use short timeout — we expect a miss after polling.
-	info, count := driver.findScrollableElement(100)
-	if info != nil || count != 0 {
-		t.Errorf("expected (nil, 0), got (%+v, %d)", info, count)
-	}
-}
-
-func TestFindScrollableElement_SourceError(t *testing.T) {
-	client := &richClient{trackingClient: newTrackingClient(), sourceErr: errors.New("blocked")}
-	driver := New(client, &core.PlatformInfo{}, &mockShell{})
-	info, count := driver.findScrollableElement(100)
-	if info != nil || count != 0 {
-		t.Errorf("expected (nil, 0) on source error, got (%+v, %d)", info, count)
 	}
 }
 
@@ -2588,9 +2503,9 @@ func TestLaunchAppViaShell_ActivityResolutionFails_FallsBackToMonkey(t *testing.
 	calls := 0
 	shell := &fakeMultiShell{
 		outputs: []string{
-			"No activity found",              // resolve-activity returns garbage
-			"",                                // dumpsys output empty
-			"Events injected: 1",              // monkey succeeds
+			"No activity found",  // resolve-activity returns garbage
+			"",                   // dumpsys output empty
+			"Events injected: 1", // monkey succeeds
 		},
 		errs:    []error{nil, nil, nil},
 		counter: &calls,
