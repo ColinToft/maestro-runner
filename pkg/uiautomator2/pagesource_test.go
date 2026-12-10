@@ -24,9 +24,9 @@ const sampleHierarchy = `<?xml version="1.0" encoding="UTF-8"?>
 </hierarchy>`
 
 func TestParsePageSource(t *testing.T) {
-	elements, err := ParsePageSource(sampleHierarchy)
+	elements, err := parsePageSource(sampleHierarchy)
 	if err != nil {
-		t.Fatalf("ParsePageSource failed: %v", err)
+		t.Fatalf("parsePageSource failed: %v", err)
 	}
 
 	if len(elements) == 0 {
@@ -39,7 +39,7 @@ func TestParsePageSource(t *testing.T) {
 	}
 
 	// Check first button
-	var loginBtn *ParsedElement
+	var loginBtn *parsedElement
 	for _, e := range elements {
 		if e.Text == "Login" {
 			loginBtn = e
@@ -58,7 +58,7 @@ func TestParsePageSource(t *testing.T) {
 }
 
 func TestParsePageSourceInvalidXML(t *testing.T) {
-	_, err := ParsePageSource("not xml")
+	_, err := parsePageSource("not xml")
 	if err == nil {
 		t.Error("expected error for invalid XML")
 	}
@@ -84,71 +84,71 @@ func TestParseBounds(t *testing.T) {
 }
 
 func TestFilterBySelector(t *testing.T) {
-	elements, _ := ParsePageSource(sampleHierarchy)
+	elements, _ := parsePageSource(sampleHierarchy)
 
 	// Filter by text
 	sel := flow.Selector{Text: "Login"}
-	result := FilterBySelector(elements, sel)
+	result := filterBySelector(elements, sel)
 	if len(result) != 1 {
 		t.Errorf("expected 1 element with text 'Login', got %d", len(result))
 	}
 
 	// Filter by ID (partial match)
 	sel = flow.Selector{ID: "login_btn"}
-	result = FilterBySelector(elements, sel)
+	result = filterBySelector(elements, sel)
 	if len(result) != 1 {
 		t.Errorf("expected 1 element with ID containing 'login_btn', got %d", len(result))
 	}
 
 	// Filter by text case-insensitive
 	sel = flow.Selector{Text: "login"}
-	result = FilterBySelector(elements, sel)
+	result = filterBySelector(elements, sel)
 	if len(result) != 1 {
 		t.Errorf("expected 1 element with text 'login' (case-insensitive), got %d", len(result))
 	}
 }
 
 func TestFilterBySelectorSize(t *testing.T) {
-	elements, _ := ParsePageSource(sampleHierarchy)
+	elements, _ := parsePageSource(sampleHierarchy)
 
 	// Login button is 200x80 [100,200][300,280]
 	sel := flow.Selector{Width: 200, Height: 80}
-	result := FilterBySelector(elements, sel)
+	result := filterBySelector(elements, sel)
 	if len(result) != 2 { // Login and Sign Up buttons have same size
 		t.Errorf("expected 2 elements with size 200x80, got %d", len(result))
 	}
 
 	// With tolerance
 	sel = flow.Selector{Width: 195, Height: 75, Tolerance: 10}
-	result = FilterBySelector(elements, sel)
+	result = filterBySelector(elements, sel)
 	if len(result) != 2 {
 		t.Errorf("expected 2 elements within tolerance, got %d", len(result))
 	}
 }
 
 func TestFilterBySelectorState(t *testing.T) {
-	elements, _ := ParsePageSource(sampleHierarchy)
+	elements, _ := parsePageSource(sampleHierarchy)
 
 	enabled := true
 	sel := flow.Selector{Enabled: &enabled}
-	result := FilterBySelector(elements, sel)
+	result := filterBySelector(elements, sel)
 	if len(result) != 6 { // All elements are enabled
 		t.Errorf("expected 6 enabled elements, got %d", len(result))
 	}
 
 	disabled := false
 	sel = flow.Selector{Enabled: &disabled}
-	result = FilterBySelector(elements, sel)
+	result = filterBySelector(elements, sel)
 	if len(result) != 0 {
 		t.Errorf("expected 0 disabled elements, got %d", len(result))
 	}
 }
 
 func TestFilterBelow(t *testing.T) {
-	elements, _ := ParsePageSource(sampleHierarchy)
+	elements, _ := parsePageSource(sampleHierarchy)
 
 	// Find Login button as anchor
-	var anchor *ParsedElement
+	var anchor *parsedElement
 	for _, e := range elements {
 		if e.Text == "Login" {
 			anchor = e
@@ -156,7 +156,7 @@ func TestFilterBelow(t *testing.T) {
 		}
 	}
 
-	result := FilterBelow(elements, anchor)
+	result := filterBelow(elements, anchor)
 
 	// Sign Up and container elements are below Login
 	if len(result) < 1 {
@@ -170,10 +170,10 @@ func TestFilterBelow(t *testing.T) {
 }
 
 func TestFilterAbove(t *testing.T) {
-	elements, _ := ParsePageSource(sampleHierarchy)
+	elements, _ := parsePageSource(sampleHierarchy)
 
 	// Find Sign Up button as anchor
-	var anchor *ParsedElement
+	var anchor *parsedElement
 	for _, e := range elements {
 		if e.Text == "Sign Up" {
 			anchor = e
@@ -181,7 +181,7 @@ func TestFilterAbove(t *testing.T) {
 		}
 	}
 
-	result := FilterAbove(elements, anchor)
+	result := filterAbove(elements, anchor)
 
 	// Login button is above Sign Up
 	found := false
@@ -197,10 +197,10 @@ func TestFilterAbove(t *testing.T) {
 }
 
 func TestFilterChildOf(t *testing.T) {
-	elements, _ := ParsePageSource(sampleHierarchy)
+	elements, _ := parsePageSource(sampleHierarchy)
 
 	// Find container as anchor
-	var container *ParsedElement
+	var container *parsedElement
 	for _, e := range elements {
 		if e.ResourceID == "com.app:id/container" {
 			container = e
@@ -208,7 +208,7 @@ func TestFilterChildOf(t *testing.T) {
 		}
 	}
 
-	result := FilterChildOf(elements, container)
+	result := filterChildOf(elements, container)
 
 	// Username label and input are children of container
 	if len(result) < 2 {
@@ -217,10 +217,10 @@ func TestFilterChildOf(t *testing.T) {
 }
 
 func TestFilterContainsChild(t *testing.T) {
-	elements, _ := ParsePageSource(sampleHierarchy)
+	elements, _ := parsePageSource(sampleHierarchy)
 
 	// Find Username label as anchor
-	var label *ParsedElement
+	var label *parsedElement
 	for _, e := range elements {
 		if e.Text == "Username" {
 			label = e
@@ -228,7 +228,7 @@ func TestFilterContainsChild(t *testing.T) {
 		}
 	}
 
-	result := FilterContainsChild(elements, label)
+	result := filterContainsChild(elements, label)
 
 	// Container should contain Username label
 	found := false
@@ -244,7 +244,7 @@ func TestFilterContainsChild(t *testing.T) {
 }
 
 func TestFilterContainsDescendants(t *testing.T) {
-	elements, _ := ParsePageSource(sampleHierarchy)
+	elements, _ := parsePageSource(sampleHierarchy)
 
 	// Find elements that contain both "Username" and an input field
 	descendants := []*flow.Selector{
@@ -252,7 +252,7 @@ func TestFilterContainsDescendants(t *testing.T) {
 		{ID: "input"},
 	}
 
-	result := FilterContainsDescendants(elements, elements, descendants)
+	result := filterContainsDescendants(elements, elements, descendants)
 
 	// Should find container and root
 	if len(result) < 1 {
@@ -261,13 +261,13 @@ func TestFilterContainsDescendants(t *testing.T) {
 }
 
 func TestDeepestMatchingElement(t *testing.T) {
-	elements, _ := ParsePageSource(sampleHierarchy)
+	elements, _ := parsePageSource(sampleHierarchy)
 
 	// Filter to get multiple matches
 	sel := flow.Selector{ID: "com.app"}
-	matches := FilterBySelector(elements, sel)
+	matches := filterBySelector(elements, sel)
 
-	deepest := DeepestMatchingElement(matches)
+	deepest := deepestMatchingElement(matches)
 	if deepest == nil {
 		t.Fatal("expected deepest element, got nil")
 	}
@@ -281,21 +281,21 @@ func TestDeepestMatchingElement(t *testing.T) {
 }
 
 func TestDeepestMatchingElementEmpty(t *testing.T) {
-	result := DeepestMatchingElement(nil)
+	result := deepestMatchingElement(nil)
 	if result != nil {
 		t.Error("expected nil for empty slice")
 	}
 }
 
 func TestSortClickableFirst(t *testing.T) {
-	elements := []*ParsedElement{
+	elements := []*parsedElement{
 		{Text: "A", Clickable: false},
 		{Text: "B", Clickable: true},
 		{Text: "C", Clickable: false},
 		{Text: "D", Clickable: true},
 	}
 
-	result := SortClickableFirst(elements)
+	result := sortClickableFirst(elements)
 
 	// First two should be clickable
 	if !result[0].Clickable || !result[1].Clickable {
@@ -330,7 +330,7 @@ func TestWithinTolerance(t *testing.T) {
 }
 
 func TestMatchesSelector(t *testing.T) {
-	elem := &ParsedElement{
+	elem := &parsedElement{
 		Text:        "Login Button",
 		ContentDesc: "Sign in to your account",
 		ResourceID:  "com.app:id/login",
@@ -366,37 +366,37 @@ func TestMatchesSelector(t *testing.T) {
 func TestMatchesSelectorRegexID(t *testing.T) {
 	tests := []struct {
 		name string
-		elem *ParsedElement
+		elem *parsedElement
 		sel  flow.Selector
 		want bool
 	}{
 		{
 			"regex matches resource ID",
-			&ParsedElement{ResourceID: "com.app:id/item_123"},
+			&parsedElement{ResourceID: "com.app:id/item_123"},
 			flow.Selector{ID: "item_\\d+"},
 			true,
 		},
 		{
 			"regex no match",
-			&ParsedElement{ResourceID: "com.app:id/item_abc"},
+			&parsedElement{ResourceID: "com.app:id/item_abc"},
 			flow.Selector{ID: "item_\\d+$"},
 			false,
 		},
 		{
 			"wildcard regex matches",
-			&ParsedElement{ResourceID: "com.app:id/my-item-id_456"},
+			&parsedElement{ResourceID: "com.app:id/my-item-id_456"},
 			flow.Selector{ID: "my-item-id_.*"},
 			true,
 		},
 		{
 			"literal ID still works as contains",
-			&ParsedElement{ResourceID: "com.app:id/login_btn"},
+			&parsedElement{ResourceID: "com.app:id/login_btn"},
 			flow.Selector{ID: "login_btn"},
 			true,
 		},
 		{
 			"invalid regex falls back to contains",
-			&ParsedElement{ResourceID: "com.app:id/test[invalid"},
+			&parsedElement{ResourceID: "com.app:id/test[invalid"},
 			flow.Selector{ID: "test[invalid"},
 			true,
 		},
@@ -439,7 +439,7 @@ func TestMatchesID(t *testing.T) {
 }
 
 func TestMatchesSelectorStateFilters(t *testing.T) {
-	elem := &ParsedElement{
+	elem := &parsedElement{
 		Text:     "Checkbox",
 		Enabled:  true,
 		Selected: false,
@@ -463,7 +463,7 @@ func TestMatchesSelectorStateFilters(t *testing.T) {
 }
 
 func TestMatchesSelectorEmptyText(t *testing.T) {
-	elem := &ParsedElement{
+	elem := &parsedElement{
 		Text: "",
 	}
 
@@ -475,7 +475,7 @@ func TestMatchesSelectorEmptyText(t *testing.T) {
 
 func TestFilterLeftOf(t *testing.T) {
 	// Create elements in a horizontal layout
-	elements := []*ParsedElement{
+	elements := []*parsedElement{
 		{Text: "Left", Bounds: core.Bounds{X: 0, Y: 100, Width: 100, Height: 50}},
 		{Text: "Middle", Bounds: core.Bounds{X: 150, Y: 100, Width: 100, Height: 50}},
 		{Text: "Right", Bounds: core.Bounds{X: 300, Y: 100, Width: 100, Height: 50}},
@@ -483,7 +483,7 @@ func TestFilterLeftOf(t *testing.T) {
 
 	// Find elements left of Middle
 	anchor := elements[1] // Middle
-	result := FilterLeftOf(elements, anchor)
+	result := filterLeftOf(elements, anchor)
 
 	if len(result) != 1 {
 		t.Errorf("expected 1 element left of Middle, got %d", len(result))
@@ -495,7 +495,7 @@ func TestFilterLeftOf(t *testing.T) {
 
 func TestFilterRightOf(t *testing.T) {
 	// Create elements in a horizontal layout
-	elements := []*ParsedElement{
+	elements := []*parsedElement{
 		{Text: "Left", Bounds: core.Bounds{X: 0, Y: 100, Width: 100, Height: 50}},
 		{Text: "Middle", Bounds: core.Bounds{X: 150, Y: 100, Width: 100, Height: 50}},
 		{Text: "Right", Bounds: core.Bounds{X: 300, Y: 100, Width: 100, Height: 50}},
@@ -503,7 +503,7 @@ func TestFilterRightOf(t *testing.T) {
 
 	// Find elements right of Middle
 	anchor := elements[1] // Middle (ends at x=250)
-	result := FilterRightOf(elements, anchor)
+	result := filterRightOf(elements, anchor)
 
 	if len(result) != 1 {
 		t.Errorf("expected 1 element right of Middle, got %d", len(result))
@@ -515,14 +515,14 @@ func TestFilterRightOf(t *testing.T) {
 
 func TestFilterLeftOfMultiple(t *testing.T) {
 	// Multiple elements left - should sort by closest first
-	elements := []*ParsedElement{
+	elements := []*parsedElement{
 		{Text: "Far", Bounds: core.Bounds{X: 0, Y: 100, Width: 50, Height: 50}},
 		{Text: "Near", Bounds: core.Bounds{X: 100, Y: 100, Width: 50, Height: 50}},
 		{Text: "Anchor", Bounds: core.Bounds{X: 200, Y: 100, Width: 50, Height: 50}},
 	}
 
 	anchor := elements[2]
-	result := FilterLeftOf(elements, anchor)
+	result := filterLeftOf(elements, anchor)
 
 	if len(result) != 2 {
 		t.Errorf("expected 2 elements, got %d", len(result))
@@ -535,14 +535,14 @@ func TestFilterLeftOfMultiple(t *testing.T) {
 
 func TestFilterRightOfMultiple(t *testing.T) {
 	// Multiple elements right - should sort by closest first
-	elements := []*ParsedElement{
+	elements := []*parsedElement{
 		{Text: "Anchor", Bounds: core.Bounds{X: 0, Y: 100, Width: 50, Height: 50}},
 		{Text: "Near", Bounds: core.Bounds{X: 100, Y: 100, Width: 50, Height: 50}},
 		{Text: "Far", Bounds: core.Bounds{X: 200, Y: 100, Width: 50, Height: 50}},
 	}
 
 	anchor := elements[0]
-	result := FilterRightOf(elements, anchor)
+	result := filterRightOf(elements, anchor)
 
 	if len(result) != 2 {
 		t.Errorf("expected 2 elements, got %d", len(result))
@@ -555,14 +555,14 @@ func TestFilterRightOfMultiple(t *testing.T) {
 
 func TestFilterBelowMultiple(t *testing.T) {
 	// Multiple elements below - should sort by closest first
-	elements := []*ParsedElement{
+	elements := []*parsedElement{
 		{Text: "Anchor", Bounds: core.Bounds{X: 100, Y: 0, Width: 50, Height: 50}},
 		{Text: "Near", Bounds: core.Bounds{X: 100, Y: 100, Width: 50, Height: 50}},
 		{Text: "Far", Bounds: core.Bounds{X: 100, Y: 200, Width: 50, Height: 50}},
 	}
 
 	anchor := elements[0]
-	result := FilterBelow(elements, anchor)
+	result := filterBelow(elements, anchor)
 
 	if len(result) != 2 {
 		t.Errorf("expected 2 elements, got %d", len(result))
@@ -574,14 +574,14 @@ func TestFilterBelowMultiple(t *testing.T) {
 
 func TestFilterAboveMultiple(t *testing.T) {
 	// Multiple elements above - should sort by closest first
-	elements := []*ParsedElement{
+	elements := []*parsedElement{
 		{Text: "Far", Bounds: core.Bounds{X: 100, Y: 0, Width: 50, Height: 50}},
 		{Text: "Near", Bounds: core.Bounds{X: 100, Y: 100, Width: 50, Height: 50}},
 		{Text: "Anchor", Bounds: core.Bounds{X: 100, Y: 200, Width: 50, Height: 50}},
 	}
 
 	anchor := elements[2]
-	result := FilterAbove(elements, anchor)
+	result := filterAbove(elements, anchor)
 
 	if len(result) != 2 {
 		t.Errorf("expected 2 elements, got %d", len(result))
@@ -592,7 +592,7 @@ func TestFilterAboveMultiple(t *testing.T) {
 }
 
 func TestFilterContainsDescendantsNoMatch(t *testing.T) {
-	elements := []*ParsedElement{
+	elements := []*parsedElement{
 		{Text: "Parent", Bounds: core.Bounds{X: 0, Y: 0, Width: 200, Height: 200}},
 		{Text: "Child", Bounds: core.Bounds{X: 10, Y: 10, Width: 50, Height: 50}},
 	}
@@ -602,7 +602,7 @@ func TestFilterContainsDescendantsNoMatch(t *testing.T) {
 		{Text: "NonExistent"},
 	}
 
-	result := FilterContainsDescendants(elements, elements, descendants)
+	result := filterContainsDescendants(elements, elements, descendants)
 	if len(result) != 0 {
 		t.Errorf("expected 0 elements, got %d", len(result))
 	}
@@ -635,7 +635,7 @@ func TestIsInside(t *testing.T) {
 }
 
 func TestSortByDistanceY(t *testing.T) {
-	elements := []*ParsedElement{
+	elements := []*parsedElement{
 		{Text: "Far", Bounds: core.Bounds{Y: 200}},
 		{Text: "Near", Bounds: core.Bounds{Y: 110}},
 		{Text: "Middle", Bounds: core.Bounds{Y: 150}},
@@ -655,7 +655,7 @@ func TestSortByDistanceY(t *testing.T) {
 }
 
 func TestSortByDistanceYReverse(t *testing.T) {
-	elements := []*ParsedElement{
+	elements := []*parsedElement{
 		{Text: "Far", Bounds: core.Bounds{Y: 0, Height: 50}},     // bottom at 50
 		{Text: "Near", Bounds: core.Bounds{Y: 80, Height: 50}},   // bottom at 130
 		{Text: "Middle", Bounds: core.Bounds{Y: 40, Height: 50}}, // bottom at 90
@@ -669,7 +669,7 @@ func TestSortByDistanceYReverse(t *testing.T) {
 }
 
 func TestSortByDistanceX(t *testing.T) {
-	elements := []*ParsedElement{
+	elements := []*parsedElement{
 		{Text: "Far", Bounds: core.Bounds{X: 200}},
 		{Text: "Near", Bounds: core.Bounds{X: 110}},
 		{Text: "Middle", Bounds: core.Bounds{X: 150}},
@@ -683,7 +683,7 @@ func TestSortByDistanceX(t *testing.T) {
 }
 
 func TestSortByDistanceXReverse(t *testing.T) {
-	elements := []*ParsedElement{
+	elements := []*parsedElement{
 		{Text: "Far", Bounds: core.Bounds{X: 0, Width: 50}},
 		{Text: "Near", Bounds: core.Bounds{X: 80, Width: 50}},
 		{Text: "Middle", Bounds: core.Bounds{X: 40, Width: 50}},
@@ -700,10 +700,10 @@ func TestSortByDistanceXReverse(t *testing.T) {
 // element under SkipHidden, and one less than 10% on a screen that answers
 // its size, are left out.
 func TestPageSourceKeepsWhatEveryOptionLetsThrough(t *testing.T) {
-	el := func(text string, x, y int, displayed bool) *ParsedElement {
-		return &ParsedElement{Text: text, Displayed: displayed, Bounds: core.Bounds{X: x, Y: y, Width: 200, Height: 80}}
+	el := func(text string, x, y int, displayed bool) *parsedElement {
+		return &parsedElement{Text: text, Displayed: displayed, Bounds: core.Bounds{X: x, Y: y, Width: 200, Height: 80}}
 	}
-	elements := []*ParsedElement{
+	elements := []*parsedElement{
 		el("on", 100, 200, true),
 		el("hidden", 100, 200, false),
 		el("off right", 1200, 200, true),
@@ -800,9 +800,9 @@ func TestPageSourceFindAnswersWithTheTapTarget(t *testing.T) {
 	}
 }
 
-// makeElement is a tiny helper for building ParsedElement test fixtures.
-func makeElement(x, y, w, h, depth int) *ParsedElement {
-	return &ParsedElement{
+// makeElement is a tiny helper for building parsedElement test fixtures.
+func makeElement(x, y, w, h, depth int) *parsedElement {
+	return &parsedElement{
 		Bounds: core.Bounds{X: x, Y: y, Width: w, Height: h},
 		Depth:  depth,
 	}
@@ -836,19 +836,19 @@ func TestMatchesText(t *testing.T) {
 func TestPositionFiltersCountAFlushEdge(t *testing.T) {
 	cases := []struct {
 		name   string
-		filter func([]*ParsedElement, *ParsedElement) []*ParsedElement
-		anchor *ParsedElement
-		flush  *ParsedElement
-		over   *ParsedElement // crosses the edge by one pixel
+		filter func([]*parsedElement, *parsedElement) []*parsedElement
+		anchor *parsedElement
+		flush  *parsedElement
+		over   *parsedElement // crosses the edge by one pixel
 	}{
-		{"below", FilterBelow, makeElement(0, 100, 50, 50, 0), makeElement(0, 150, 10, 10, 0), makeElement(0, 149, 10, 10, 0)},
-		{"above", FilterAbove, makeElement(0, 100, 50, 50, 0), makeElement(0, 0, 10, 100, 0), makeElement(0, 0, 10, 101, 0)},
-		{"left of", FilterLeftOf, makeElement(100, 0, 50, 10, 0), makeElement(60, 0, 40, 10, 0), makeElement(61, 0, 40, 10, 0)},
-		{"right of", FilterRightOf, makeElement(100, 0, 50, 10, 0), makeElement(150, 0, 10, 10, 0), makeElement(149, 0, 10, 10, 0)},
-		{"child of", FilterChildOf, makeElement(0, 0, 100, 100, 0), makeElement(0, 0, 100, 100, 1), makeElement(-1, 0, 10, 10, 1)},
+		{"below", filterBelow, makeElement(0, 100, 50, 50, 0), makeElement(0, 150, 10, 10, 0), makeElement(0, 149, 10, 10, 0)},
+		{"above", filterAbove, makeElement(0, 100, 50, 50, 0), makeElement(0, 0, 10, 100, 0), makeElement(0, 0, 10, 101, 0)},
+		{"left of", filterLeftOf, makeElement(100, 0, 50, 10, 0), makeElement(60, 0, 40, 10, 0), makeElement(61, 0, 40, 10, 0)},
+		{"right of", filterRightOf, makeElement(100, 0, 50, 10, 0), makeElement(150, 0, 10, 10, 0), makeElement(149, 0, 10, 10, 0)},
+		{"child of", filterChildOf, makeElement(0, 0, 100, 100, 0), makeElement(0, 0, 100, 100, 1), makeElement(-1, 0, 10, 10, 1)},
 	}
 	for _, c := range cases {
-		got := c.filter([]*ParsedElement{c.flush, c.over}, c.anchor)
+		got := c.filter([]*parsedElement{c.flush, c.over}, c.anchor)
 		if len(got) != 1 || got[0] != c.flush {
 			t.Errorf("%s: kept %d elements, want only the flush one", c.name, len(got))
 		}
@@ -860,7 +860,7 @@ func TestPageTreeRelateAppliesEachRelation(t *testing.T) {
 	anchor := makeElement(0, 100, 50, 50, 0)
 	below := makeElement(0, 200, 10, 10, 0)
 	above := makeElement(0, 50, 10, 10, 0)
-	elems := []*ParsedElement{below, above}
+	elems := []*parsedElement{below, above}
 	cases := []struct {
 		r      flow.Relation
 		expect int
@@ -882,10 +882,10 @@ func TestPageTreeRelateAppliesEachRelation(t *testing.T) {
 
 func TestContainsAllDescendants(t *testing.T) {
 	parent := makeElement(0, 0, 100, 100, 0)
-	innerA := &ParsedElement{Text: "Submit", Bounds: core.Bounds{X: 10, Y: 10, Width: 50, Height: 20}}
-	innerB := &ParsedElement{ResourceID: "com.app:id/username", Bounds: core.Bounds{X: 10, Y: 50, Width: 50, Height: 20}}
-	outsideC := &ParsedElement{Text: "Cancel", Bounds: core.Bounds{X: 200, Y: 200, Width: 50, Height: 20}}
-	all := []*ParsedElement{parent, innerA, innerB, outsideC}
+	innerA := &parsedElement{Text: "Submit", Bounds: core.Bounds{X: 10, Y: 10, Width: 50, Height: 20}}
+	innerB := &parsedElement{ResourceID: "com.app:id/username", Bounds: core.Bounds{X: 10, Y: 50, Width: 50, Height: 20}}
+	outsideC := &parsedElement{Text: "Cancel", Bounds: core.Bounds{X: 200, Y: 200, Width: 50, Height: 20}}
+	all := []*parsedElement{parent, innerA, innerB, outsideC}
 	cases := []struct {
 		desc []*flow.Selector
 		want bool
@@ -904,14 +904,14 @@ func TestContainsAllDescendants(t *testing.T) {
 
 func TestFilterInsideOf(t *testing.T) {
 	anchor := makeElement(0, 0, 100, 100, 0)
-	elems := []*ParsedElement{
+	elems := []*parsedElement{
 		makeElement(40, 40, 10, 10, 0),   // center (45,45) inside
 		makeElement(90, 90, 20, 20, 0),   // center (100,100) on the edge
 		makeElement(150, 150, 10, 10, 0), // center way outside
 	}
-	got := FilterInsideOf(elems, anchor)
+	got := filterInsideOf(elems, anchor)
 	if len(got) != 2 || got[0] != elems[0] || got[1] != elems[1] {
-		t.Errorf("FilterInsideOf = %v, want the first two", got)
+		t.Errorf("filterInsideOf = %v, want the first two", got)
 	}
 }
 
@@ -923,38 +923,52 @@ func TestParsePageSourceReadsBothFormats(t *testing.T) {
 		{"class-name tags", `<hierarchy><android.widget.TextView text="hello" bounds="[10,10][100,40]"/></hierarchy>`},
 	}
 	for _, c := range cases {
-		elems, err := ParsePageSource(c.xml)
+		elems, err := parsePageSource(c.xml)
 		if err != nil || len(elems) != 1 {
-			t.Fatalf("%s: ParsePageSource = %v, %v", c.name, elems, err)
+			t.Fatalf("%s: parsePageSource = %v, %v", c.name, elems, err)
 		}
 		got := fmt.Sprintf("%s %s %+v", elems[0].ClassName, elems[0].Text, elems[0].Bounds)
 		if want := "android.widget.TextView hello {X:10 Y:10 Width:90 Height:30}"; got != want {
 			t.Errorf("%s: parsed %q, want %q", c.name, got, want)
 		}
 	}
+	for attr, want := range map[string]bool{
+		"":                   true,
+		` displayed="true"`:  true,
+		` displayed="false"`: false,
+		` displayed="other"`: true,
+	} {
+		elems, err := parsePageSource(`<hierarchy><node text="a"` + attr + `/></hierarchy>`)
+		if err != nil {
+			t.Fatalf("%q: %v", attr, err)
+		}
+		if elems[0].Displayed != want {
+			t.Errorf("%q: Displayed = %v, want %v", attr, elems[0].Displayed, want)
+		}
+	}
 	for _, bad := range []string{"", "<not closed", "<root/>"} {
-		if _, err := ParsePageSource(bad); err == nil {
-			t.Errorf("ParsePageSource(%q) = nil error, want one", bad)
+		if _, err := parsePageSource(bad); err == nil {
+			t.Errorf("parsePageSource(%q) = nil error, want one", bad)
 		}
 	}
 }
 
 func TestGetClickableElement(t *testing.T) {
-	if e := GetClickableElement(nil); e != nil {
-		t.Error("GetClickableElement(nil) should return nil")
+	if e := getClickableElement(nil); e != nil {
+		t.Error("getClickableElement(nil) should return nil")
 	}
-	self := &ParsedElement{Clickable: true}
-	if e := GetClickableElement(self); e != self {
+	self := &parsedElement{Clickable: true}
+	if e := getClickableElement(self); e != self {
 		t.Error("self-clickable should return itself")
 	}
-	grandparent := &ParsedElement{Clickable: true}
-	parent := &ParsedElement{Parent: grandparent}
-	child := &ParsedElement{Parent: parent}
-	if e := GetClickableElement(child); e != grandparent {
+	grandparent := &parsedElement{Clickable: true}
+	parent := &parsedElement{Parent: grandparent}
+	child := &parsedElement{Parent: parent}
+	if e := getClickableElement(child); e != grandparent {
 		t.Errorf("expected grandparent, got %+v", e)
 	}
-	deadend := &ParsedElement{}
-	if e := GetClickableElement(deadend); e != deadend {
+	deadend := &parsedElement{}
+	if e := getClickableElement(deadend); e != deadend {
 		t.Error("no clickable parent → return original")
 	}
 }
@@ -962,7 +976,7 @@ func TestGetClickableElement(t *testing.T) {
 // The page source matches css on the class, checked on the checked attribute.
 func TestPageSourceReadsCSSAndChecked(t *testing.T) {
 	yes, no := true, false
-	button := &ParsedElement{Text: "Save", ClassName: "android.widget.Button", Selected: true, Checked: false}
+	button := &parsedElement{Text: "Save", ClassName: "android.widget.Button", Selected: true, Checked: false}
 	cases := []struct {
 		name string
 		sel  flow.Selector
@@ -984,10 +998,10 @@ func TestPageSourceReadsCSSAndChecked(t *testing.T) {
 // it sets, and an anchor's own index.
 func TestRelativeSelectorReadsEveryAnchorAndState(t *testing.T) {
 	no := false
-	el := func(text string, y int, enabled bool) *ParsedElement {
-		return &ParsedElement{Text: text, Bounds: core.Bounds{X: 0, Y: y, Width: 100, Height: 10}, Enabled: enabled, Displayed: true}
+	el := func(text string, y int, enabled bool) *parsedElement {
+		return &parsedElement{Text: text, Bounds: core.Bounds{X: 0, Y: y, Width: 100, Height: 10}, Enabled: enabled, Displayed: true}
 	}
-	all := []*ParsedElement{el("Header", 0, true), el("Alpha", 20, true), el("Beta", 40, true), el("Footer", 60, false)}
+	all := []*parsedElement{el("Header", 0, true), el("Alpha", 20, true), el("Beta", 40, true), el("Footer", 60, false)}
 	cases := []struct {
 		name string
 		sel  flow.Selector
@@ -1014,10 +1028,10 @@ func TestRelativeSelectorReadsEveryAnchorAndState(t *testing.T) {
 // An anchor is read by its own bounds, indexed or not; only the element a tap
 // lands on is its clickable parent.
 func TestAnchorIsReadByItsOwnBounds(t *testing.T) {
-	row := &ParsedElement{Clickable: true, Bounds: core.Bounds{X: 0, Y: 0, Width: 100, Height: 200}}
-	title := &ParsedElement{Text: "Title", Bounds: core.Bounds{X: 0, Y: 0, Width: 100, Height: 20}, Parent: row}
-	item := &ParsedElement{Text: "Item", Bounds: core.Bounds{X: 0, Y: 50, Width: 100, Height: 20}, Parent: row}
-	all := []*ParsedElement{row, title, item}
+	row := &parsedElement{Clickable: true, Bounds: core.Bounds{X: 0, Y: 0, Width: 100, Height: 200}}
+	title := &parsedElement{Text: "Title", Bounds: core.Bounds{X: 0, Y: 0, Width: 100, Height: 20}, Parent: row}
+	item := &parsedElement{Text: "Item", Bounds: core.Bounds{X: 0, Y: 50, Width: 100, Height: 20}, Parent: row}
+	all := []*parsedElement{row, title, item}
 	for _, index := range []string{"", "0", "-1"} {
 		sel := flow.Selector{Text: "Item", Below: &flow.Selector{Text: "Title", Index: index}}
 		got, err := flow.Resolve(pageTree(all), sel)
@@ -1025,7 +1039,7 @@ func TestAnchorIsReadByItsOwnBounds(t *testing.T) {
 			t.Errorf("anchor index %q: Resolve = %+v (%v), want Item", index, got, err)
 		}
 	}
-	if got := GetClickableElement(item); got != row {
-		t.Errorf("GetClickableElement(Item) = %+v, want its clickable row", got)
+	if got := getClickableElement(item); got != row {
+		t.Errorf("getClickableElement(Item) = %+v, want its clickable row", got)
 	}
 }

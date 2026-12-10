@@ -11,8 +11,8 @@ import (
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 )
 
-// ParsedElement represents an element from page source XML.
-type ParsedElement struct {
+// parsedElement represents an element from page source XML.
+type parsedElement struct {
 	Text        string
 	ResourceID  string
 	ContentDesc string
@@ -25,24 +25,23 @@ type ParsedElement struct {
 	Focused     bool
 	Displayed   bool
 	Clickable   bool
-	Scrollable  bool
-	Children    []*ParsedElement
-	Parent      *ParsedElement // parent element for clickable lookup
+	Children    []*parsedElement
+	Parent      *parsedElement // parent element for clickable lookup
 	Depth       int            // depth in hierarchy (for deepestMatchingElement)
 }
 
-// ParsePageSource parses Android UI hierarchy XML into elements, from
+// parsePageSource parses Android UI hierarchy XML into elements, from
 // either a UIAutomator dump (the class name as the tag) or Appium's
 // <node> elements.
-func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
+func parsePageSource(xmlData string) ([]*parsedElement, error) {
 	// Use a flexible decoder that handles any element names
 	decoder := xml.NewDecoder(strings.NewReader(xmlData))
 
-	var elements []*ParsedElement
+	var elements []*parsedElement
 	foundHierarchy := false
-	var parseElement func() (*ParsedElement, error)
+	var parseElement func() (*parsedElement, error)
 
-	parseElement = func() (*ParsedElement, error) {
+	parseElement = func() (*parsedElement, error) {
 		for {
 			token, err := decoder.Token()
 			if err != nil {
@@ -57,10 +56,8 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 					continue
 				}
 
-				// Parse attributes
-				elem := &ParsedElement{
-					ClassName: t.Name.Local, // Class name is the element tag
-				}
+				// An element is displayed unless it says displayed="false".
+				elem := &parsedElement{ClassName: t.Name.Local, Displayed: true}
 
 				for _, attr := range t.Attr {
 					switch attr.Name.Local {
@@ -88,8 +85,6 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 						elem.Displayed = attr.Value != "false"
 					case "clickable":
 						elem.Clickable = attr.Value == "true"
-					case "scrollable":
-						elem.Scrollable = attr.Value == "true"
 					}
 				}
 
@@ -140,9 +135,9 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 }
 
 // flattenElement flattens a tree into a list, setting depth and parent.
-func flattenElement(elem *ParsedElement, depth int) []*ParsedElement {
+func flattenElement(elem *parsedElement, depth int) []*parsedElement {
 	elem.Depth = depth
-	result := []*ParsedElement{elem}
+	result := []*parsedElement{elem}
 	for _, child := range elem.Children {
 		child.Parent = elem // Set parent reference
 		result = append(result, flattenElement(child, depth+1)...)
@@ -173,9 +168,9 @@ func parseBounds(s string) core.Bounds {
 	}
 }
 
-// FilterBySelector filters elements by non-relative selector properties.
-func FilterBySelector(elements []*ParsedElement, sel flow.Selector) []*ParsedElement {
-	var result []*ParsedElement
+// filterBySelector filters elements by non-relative selector properties.
+func filterBySelector(elements []*parsedElement, sel flow.Selector) []*parsedElement {
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		if !matchesSelector(elem, sel) {
@@ -187,7 +182,7 @@ func FilterBySelector(elements []*ParsedElement, sel flow.Selector) []*ParsedEle
 	return result
 }
 
-func matchesSelector(elem *ParsedElement, sel flow.Selector) bool {
+func matchesSelector(elem *parsedElement, sel flow.Selector) bool {
 	// Text matching - supports regex patterns and literal contains
 	// Checks text, content-desc (accessibility text), and hint text
 	if sel.Text != "" {
@@ -312,10 +307,10 @@ func containsIgnoreCase(s, substr string) bool {
 
 // Position filter functions
 
-// FilterBelow returns elements below the anchor element.
-func FilterBelow(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
+// filterBelow returns elements below the anchor element.
+func filterBelow(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
 	anchorBottom := anchor.Bounds.Y + anchor.Bounds.Height
-	var result []*ParsedElement
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		// Element's top must be below anchor's bottom
@@ -329,10 +324,10 @@ func FilterBelow(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElem
 	return result
 }
 
-// FilterAbove returns elements above the anchor element.
-func FilterAbove(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
+// filterAbove returns elements above the anchor element.
+func filterAbove(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
 	anchorTop := anchor.Bounds.Y
-	var result []*ParsedElement
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		// Element's bottom must be above anchor's top
@@ -347,10 +342,10 @@ func FilterAbove(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElem
 	return result
 }
 
-// FilterLeftOf returns elements left of the anchor element.
-func FilterLeftOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
+// filterLeftOf returns elements left of the anchor element.
+func filterLeftOf(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
 	anchorLeft := anchor.Bounds.X
-	var result []*ParsedElement
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		// Element's right must be left of anchor's left
@@ -364,10 +359,10 @@ func FilterLeftOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedEle
 	return result
 }
 
-// FilterRightOf returns elements right of the anchor element.
-func FilterRightOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
+// filterRightOf returns elements right of the anchor element.
+func filterRightOf(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
 	anchorRight := anchor.Bounds.X + anchor.Bounds.Width
-	var result []*ParsedElement
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		// Element's left must be right of anchor's right
@@ -380,10 +375,10 @@ func FilterRightOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedEl
 	return result
 }
 
-// FilterChildOf returns elements that are children of anchor.
-func FilterChildOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
+// filterChildOf returns elements that are children of anchor.
+func filterChildOf(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
 	// Element must be fully inside anchor bounds
-	var result []*ParsedElement
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		if isInside(elem.Bounds, anchor.Bounds) {
@@ -394,9 +389,9 @@ func FilterChildOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedEl
 	return result
 }
 
-// FilterContainsChild returns elements that contain anchor as child.
-func FilterContainsChild(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
-	var result []*ParsedElement
+// filterContainsChild returns elements that contain anchor as child.
+func filterContainsChild(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		if isInside(anchor.Bounds, elem.Bounds) {
@@ -407,10 +402,10 @@ func FilterContainsChild(elements []*ParsedElement, anchor *ParsedElement) []*Pa
 	return result
 }
 
-// FilterInsideOf returns elements whose center point is inside anchor bounds.
+// filterInsideOf returns elements whose center point is inside anchor bounds.
 // Different from ChildOf - uses visual center containment, not full bounds.
-func FilterInsideOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
-	var result []*ParsedElement
+func filterInsideOf(elements []*parsedElement, anchor *parsedElement) []*parsedElement {
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		if elem.Bounds.CenterInside(anchor.Bounds) {
@@ -429,7 +424,7 @@ func isInside(inner, outer core.Bounds) bool {
 }
 
 // Simple sorting by distance (not using sort package to keep it simple)
-func sortByDistanceY(elements []*ParsedElement, refY int) {
+func sortByDistanceY(elements []*parsedElement, refY int) {
 	for i := 0; i < len(elements); i++ {
 		for j := i + 1; j < len(elements); j++ {
 			distI := elements[i].Bounds.Y - refY
@@ -441,7 +436,7 @@ func sortByDistanceY(elements []*ParsedElement, refY int) {
 	}
 }
 
-func sortByDistanceYReverse(elements []*ParsedElement, refY int) {
+func sortByDistanceYReverse(elements []*parsedElement, refY int) {
 	for i := 0; i < len(elements); i++ {
 		for j := i + 1; j < len(elements); j++ {
 			distI := refY - (elements[i].Bounds.Y + elements[i].Bounds.Height)
@@ -453,7 +448,7 @@ func sortByDistanceYReverse(elements []*ParsedElement, refY int) {
 	}
 }
 
-func sortByDistanceX(elements []*ParsedElement, refX int) {
+func sortByDistanceX(elements []*parsedElement, refX int) {
 	for i := 0; i < len(elements); i++ {
 		for j := i + 1; j < len(elements); j++ {
 			distI := elements[i].Bounds.X - refX
@@ -465,7 +460,7 @@ func sortByDistanceX(elements []*ParsedElement, refX int) {
 	}
 }
 
-func sortByDistanceXReverse(elements []*ParsedElement, refX int) {
+func sortByDistanceXReverse(elements []*parsedElement, refX int) {
 	for i := 0; i < len(elements); i++ {
 		for j := i + 1; j < len(elements); j++ {
 			distI := refX - (elements[i].Bounds.X + elements[i].Bounds.Width)
@@ -477,10 +472,10 @@ func sortByDistanceXReverse(elements []*ParsedElement, refX int) {
 	}
 }
 
-// FilterContainsDescendants returns the elements whose bounds hold a match
+// filterContainsDescendants returns the elements whose bounds hold a match
 // for every descendant selector.
-func FilterContainsDescendants(elements []*ParsedElement, allElements []*ParsedElement, descendants []*flow.Selector) []*ParsedElement {
-	var result []*ParsedElement
+func filterContainsDescendants(elements []*parsedElement, allElements []*parsedElement, descendants []*flow.Selector) []*parsedElement {
+	var result []*parsedElement
 
 	for _, elem := range elements {
 		if containsAllDescendants(elem, allElements, descendants) {
@@ -491,7 +486,7 @@ func FilterContainsDescendants(elements []*ParsedElement, allElements []*ParsedE
 	return result
 }
 
-func containsAllDescendants(parent *ParsedElement, allElements []*ParsedElement, descendants []*flow.Selector) bool {
+func containsAllDescendants(parent *parsedElement, allElements []*parsedElement, descendants []*flow.Selector) bool {
 	for _, descSel := range descendants {
 		found := false
 		for _, elem := range allElements {
@@ -508,9 +503,9 @@ func containsAllDescendants(parent *ParsedElement, allElements []*ParsedElement,
 	return true
 }
 
-// DeepestMatchingElement returns the deepest element, so a tap prefers the
+// deepestMatchingElement returns the deepest element, so a tap prefers the
 // most specific match to its containers.
-func DeepestMatchingElement(elements []*ParsedElement) *ParsedElement {
+func deepestMatchingElement(elements []*parsedElement) *parsedElement {
 	if len(elements) == 0 {
 		return nil
 	}
@@ -524,10 +519,10 @@ func DeepestMatchingElement(elements []*ParsedElement) *ParsedElement {
 	return deepest
 }
 
-// SortClickableFirst reorders elements to prioritize clickable ones.
+// sortClickableFirst reorders elements to prioritize clickable ones.
 // Clickable elements come first, maintaining relative order within each group.
-func SortClickableFirst(elements []*ParsedElement) []*ParsedElement {
-	var clickable, nonClickable []*ParsedElement
+func sortClickableFirst(elements []*parsedElement) []*parsedElement {
+	var clickable, nonClickable []*parsedElement
 
 	for _, elem := range elements {
 		if elem.Clickable {
@@ -540,10 +535,10 @@ func SortClickableFirst(elements []*ParsedElement) []*ParsedElement {
 	return append(clickable, nonClickable...)
 }
 
-// GetClickableElement returns the element a tap on elem lands on: elem
+// getClickableElement returns the element a tap on elem lands on: elem
 // when clickable, else its nearest clickable ancestor (React Native text
 // sits in a clickable container), else elem.
-func GetClickableElement(elem *ParsedElement) *ParsedElement {
+func getClickableElement(elem *parsedElement) *parsedElement {
 	if elem == nil {
 		return nil
 	}
@@ -584,7 +579,7 @@ func (p PageSource) Find(sel flow.Selector) (*core.ElementInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to get page source: %w", err)
 	}
-	elements, err := ParsePageSource(source)
+	elements, err := parsePageSource(source)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse page source: %w", err)
 	}
@@ -594,23 +589,23 @@ func (p PageSource) Find(sel flow.Selector) (*core.ElementInfo, error) {
 	}
 	return &core.ElementInfo{
 		Text:    selected.Text,
-		Bounds:  GetClickableElement(selected).Bounds,
+		Bounds:  getClickableElement(selected).Bounds,
 		Enabled: selected.Enabled,
 		Visible: selected.Displayed,
 	}, nil
 }
 
 // keep is the elements p leaves in the tree.
-func (p PageSource) keep(elements []*ParsedElement) []*ParsedElement {
-	onScreen := func(*ParsedElement) bool { return true }
+func (p PageSource) keep(elements []*parsedElement) []*parsedElement {
+	onScreen := func(*parsedElement) bool { return true }
 	if p.ScreenSize != nil {
 		if width, height, err := p.ScreenSize(); err == nil {
-			onScreen = func(e *ParsedElement) bool {
+			onScreen = func(e *parsedElement) bool {
 				return e.Bounds.VisiblePercentage(width, height) >= 0.1
 			}
 		}
 	}
-	kept := make([]*ParsedElement, 0, len(elements))
+	kept := make([]*parsedElement, 0, len(elements))
 	for _, e := range elements {
 		if (!p.SkipHidden || e.Displayed) && onScreen(e) {
 			kept = append(kept, e)
@@ -620,35 +615,35 @@ func (p PageSource) keep(elements []*ParsedElement) []*ParsedElement {
 }
 
 // pageTree is a parsed page source as flow.Resolve reads it.
-type pageTree []*ParsedElement
+type pageTree []*parsedElement
 
-func (t pageTree) Match(sel flow.Selector) []*ParsedElement { return FilterBySelector(t, sel) }
+func (t pageTree) Match(sel flow.Selector) []*parsedElement { return filterBySelector(t, sel) }
 
-func (t pageTree) ContainsDescendants(candidates []*ParsedElement, descendants []*flow.Selector) []*ParsedElement {
-	return FilterContainsDescendants(candidates, t, descendants)
+func (t pageTree) ContainsDescendants(candidates []*parsedElement, descendants []*flow.Selector) []*parsedElement {
+	return filterContainsDescendants(candidates, t, descendants)
 }
 
 // Pick prefers clickable candidates, then the deepest one when no index is set.
-func (t pageTree) Pick(candidates []*ParsedElement, index string) (*ParsedElement, error) {
-	return flow.SelectByIndex(SortClickableFirst(candidates), index, DeepestMatchingElement)
+func (t pageTree) Pick(candidates []*parsedElement, index string) (*parsedElement, error) {
+	return flow.SelectByIndex(sortClickableFirst(candidates), index, deepestMatchingElement)
 }
 
-func (t pageTree) Relate(candidates []*ParsedElement, anchor *ParsedElement, r flow.Relation) []*ParsedElement {
+func (t pageTree) Relate(candidates []*parsedElement, anchor *parsedElement, r flow.Relation) []*parsedElement {
 	switch r {
 	case flow.RelBelow:
-		return FilterBelow(candidates, anchor)
+		return filterBelow(candidates, anchor)
 	case flow.RelAbove:
-		return FilterAbove(candidates, anchor)
+		return filterAbove(candidates, anchor)
 	case flow.RelLeftOf:
-		return FilterLeftOf(candidates, anchor)
+		return filterLeftOf(candidates, anchor)
 	case flow.RelRightOf:
-		return FilterRightOf(candidates, anchor)
+		return filterRightOf(candidates, anchor)
 	case flow.RelChildOf:
-		return FilterChildOf(candidates, anchor)
+		return filterChildOf(candidates, anchor)
 	case flow.RelContainsChild:
-		return FilterContainsChild(candidates, anchor)
+		return filterContainsChild(candidates, anchor)
 	case flow.RelInsideOf:
-		return FilterInsideOf(candidates, anchor)
+		return filterInsideOf(candidates, anchor)
 	default:
 		panic(fmt.Sprintf("uiautomator2: unknown relation %d", r))
 	}
