@@ -199,8 +199,8 @@ func parseIOSPageSource(xmlData string) ([]*ParsedElement, error) {
 						elem.Enabled = attr.Value == "true"
 					case "visible":
 						elem.Displayed = attr.Value == "true"
-					case "selected":
-						elem.Selected = attr.Value == "true"
+					case "traits":
+						elem.Selected = core.HasTrait(attr.Value, "Selected")
 					case "focused":
 						elem.Focused = attr.Value == "true"
 					case "placeholderValue":
