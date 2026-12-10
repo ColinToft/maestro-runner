@@ -2,6 +2,7 @@ package wda
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -26,7 +27,7 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 	}
 
 	// Handle keyboard key names — iOS keyboard buttons aren't reliably findable via WDA
-	if step.Selector.Text != "" {
+	if step.Selector.Text != "" && flow.OnlyFields(step.Selector, "text") {
 		if keyChar := iosKeyboardKey(step.Selector.Text); keyChar != "" {
 			if err := d.client.SendKeys(keyChar, 0); err != nil {
 				return errorResult(err, fmt.Sprintf("Failed to send key: %s", step.Selector.Text))
@@ -230,11 +231,14 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 		// counts as present, so the flow no longer needs to scroll it into
 		// view before asserting absence.
 		exists, err := d.existsInFullTree(step.Selector)
-		if err != nil || !exists {
+		if err == nil && !exists {
 			return successResult("Element is not visible", nil)
 		}
 
 		if time.Now().After(deadline) {
+			if err != nil {
+				return errorResult(err, fmt.Sprintf("Could not read the page source: %s", selectorDesc(step.Selector)))
+			}
 			return errorResult(fmt.Errorf("element is visible"), fmt.Sprintf("Element should not be visible: %s", selectorDesc(step.Selector)))
 		}
 
@@ -476,16 +480,16 @@ func (d *Driver) scroll(step *flow.ScrollStep) *core.CommandResult {
 }
 
 // scrollUntilVisible scrolls until the element is on screen (Maestro
-// semantics): at least visibilityPercentage of its area, or any of it when
-// unset. With centerElement it is then dragged to the screen center along the
+// semantics): at least RequiredVisibility of its area. With centerElement it is then dragged to the screen center along the
 // scroll axis, and the step fails if it cannot get there.
 func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.CommandResult {
 	direction := strings.ToLower(step.Direction)
 	if direction == "" {
 		direction = "down"
 	}
-	if step.VisibilityPercentage < 0 || step.VisibilityPercentage > 100 {
-		return errorResult(fmt.Errorf("visibilityPercentage must be 0-100, got %d", step.VisibilityPercentage), "Invalid scrollUntilVisible option")
+	pct := step.RequiredVisibility()
+	if pct < 0 || pct > 100 {
+		return errorResult(fmt.Errorf("visibilityPercentage must be 0-100, got %d", pct), "Invalid scrollUntilVisible option")
 	}
 	width, height, err := d.screenSize()
 	if err != nil {
@@ -513,7 +517,7 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 
 	// Centering brings the element fully on screen itself, so it only needs
 	// the element to have appeared; the percentage is checked afterwards.
-	required := float64(step.VisibilityPercentage)
+	required := float64(pct)
 	if step.CenterElement {
 		required = 0
 	}
@@ -563,7 +567,7 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 
 // placeScrolledElement finishes a scrollUntilVisible whose element is on
 // screen: centers it when centerElement is set, then requires
-// visibilityPercentage of it to be visible.
+// RequiredVisibility of it to be visible.
 func (d *Driver) placeScrolledElement(step *flow.ScrollUntilVisibleStep, direction string, settle time.Duration, info *core.ElementInfo) *core.CommandResult {
 	if !step.CenterElement {
 		return successResult("Element found after scrolling", info)
@@ -576,8 +580,9 @@ func (d *Driver) placeScrolledElement(step *flow.ScrollUntilVisibleStep, directi
 	if err != nil {
 		return errorResult(err, "Failed to get screen size")
 	}
-	if visible := visiblePercentage(centered.Bounds, width, height); visible < float64(step.VisibilityPercentage) {
-		return errorResult(fmt.Errorf("only %.0f%% visible once centered, need %d%%", visible, step.VisibilityPercentage),
+	pct := step.RequiredVisibility()
+	if visible := visiblePercentage(centered.Bounds, width, height); visible < float64(pct) {
+		return errorResult(fmt.Errorf("only %.0f%% visible once centered, need %d%%", visible, pct),
 			fmt.Sprintf("Element not visible enough: %s", selectorDesc(step.Element)))
 	}
 	return successResult("Element centered after scrolling", centered)
@@ -592,9 +597,11 @@ const centerTolerance = 0.1
 const maxCenterDrags = 4
 
 // centerElement drags the content until sel's center is within
-// centerTolerance of the screen center along the scroll axis. Each drag moves
-// the content by the measured offset and holds before lifting, so no fling
-// carries it past. A drag that leaves the element where it was means the
+// centerTolerance of the screen center along the scroll axis. Each drag
+// travels the measured offset divided by the container's gain -- the content's
+// travel per point of drag, 1 until the first drag measures it and re-measured
+// by every drag after -- clamped to the screen, and holds before lifting, so no
+// fling carries it past. A drag that leaves the element where it was means the
 // content is at the end of its scroll range: centering is impossible there,
 // and that is an error rather than a silent success.
 func (d *Driver) centerElement(sel flow.Selector, direction string, settle time.Duration, info *core.ElementInfo) (*core.ElementInfo, error) {
@@ -623,6 +630,13 @@ func (d *Driver) centerElement(sel flow.Selector, direction string, settle time.
 		return float64(b.X) + float64(b.Width)/2
 	}
 
+	gain := 1.0
+	// trail records each drag for the error, the one place a failure's
+	// numbers reach the flow's report.
+	var trail []string
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf(format+" [drags: %s]", append(args, strings.Join(trail, "; "))...)
+	}
 	info = d.stabilizeFrame(sel, info)
 	for drags := 0; ; drags++ {
 		offset := axisCenter(info.Bounds) - screenCenter
@@ -630,11 +644,13 @@ func (d *Driver) centerElement(sel flow.Selector, direction string, settle time.
 			return info, nil
 		}
 		if drags == maxCenterDrags {
-			return nil, fmt.Errorf("still %.0fpt from the screen center after %d drags", offset, drags)
+			return nil, fail("still %.0fpt from the screen center after %d drags", offset, drags)
 		}
-		toX, toY := cx, cy-offset
+		end := math.Max(0, math.Min(extent, screenCenter-offset/gain))
+		travel := screenCenter - end
+		toX, toY := cx, end
 		if !vertical {
-			toX, toY = cx-offset, cy
+			toX, toY = end, cy
 		}
 		if err := d.client.SwipeWithVelocity(cx, cy, toX, toY, 0, 600, 0.2); err != nil {
 			return nil, fmt.Errorf("centering drag failed: %w", err)
@@ -642,12 +658,18 @@ func (d *Driver) centerElement(sel flow.Selector, direction string, settle time.
 		time.Sleep(settle)
 		next, err := d.findElement(sel, true, 2000)
 		if err != nil || next == nil {
-			return nil, fmt.Errorf("element lost after a centering drag: %v", err)
+			trail = append(trail, fmt.Sprintf("offset %.0f, drag %.0f at gain %.2f, element lost", offset, travel, gain))
+			return nil, fail("element lost after a centering drag: %v", err)
 		}
 		next = d.stabilizeFrame(sel, next)
-		if math.Abs(axisCenter(next.Bounds)-axisCenter(info.Bounds)) < 1 {
-			return nil, fmt.Errorf("content stopped %.0fpt from the screen center: the element sits at the end of its scroll range and cannot be centered (require visibilityPercentage instead)", offset)
+		moved := axisCenter(info.Bounds) - axisCenter(next.Bounds)
+		measured := moved / travel
+		trail = append(trail, fmt.Sprintf("offset %.0f, drag %.0f at gain %.2f, moved %.0f (gain %.2f)", offset, travel, gain, moved, measured))
+		logger.Info("[center %s] %s drag %d: %s", d.udid, selectorDesc(sel), drags+1, trail[len(trail)-1])
+		if math.Abs(moved) < 1 {
+			return nil, fail("content stopped %.0fpt from the screen center: the element sits at the end of its scroll range and cannot be centered (require visibilityPercentage instead)", offset)
 		}
+		gain = measured
 		info = next
 	}
 }
@@ -1588,6 +1610,7 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 		selector = step.NotVisible
 	}
 
+	var readErr error
 	for {
 		select {
 		case <-ctx.Done():
@@ -1597,6 +1620,9 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 					context.DeadlineExceeded,
 					fmt.Sprintf("Element '%s' not visible within %v", selector.Describe(), timeout),
 				)
+			}
+			if readErr != nil {
+				return errorResult(readErr, fmt.Sprintf("Could not read whether '%s' is gone: %v", selector.Describe(), readErr))
 			}
 			return errorResult(
 				context.DeadlineExceeded,
@@ -1611,10 +1637,12 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 				}
 			} else {
 				// Single attempt for not visible check
-				info, err := d.findElementOnce(*step.NotVisible)
-				if err != nil || info == nil {
+				// Only a find that matched nothing is absence; any other error keeps polling.
+				_, err := d.findElementOnce(*step.NotVisible)
+				if errors.Is(err, flow.ErrNoMatch) {
 					return successResult("Element became not visible", nil)
 				}
+				readErr = err
 			}
 			// HTTP round-trip (~100ms) is natural rate limit, no sleep needed
 		}

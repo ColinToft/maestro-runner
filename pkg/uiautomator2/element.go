@@ -76,7 +76,7 @@ func (c *Client) FindElementWithContext(strategy, selector, contextID string) (*
 	}
 
 	if resp.Value.ELEMENT == "" {
-		return nil, fmt.Errorf("element not found: %s=%s", strategy, selector)
+		return nil, fmt.Errorf("find %s=%s answered no element id", strategy, selector)
 	}
 
 	return &Element{

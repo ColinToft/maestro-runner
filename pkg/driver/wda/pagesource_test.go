@@ -18,7 +18,7 @@ const sampleIOSPageSource = `<?xml version="1.0" encoding="UTF-8"?>
         <XCUIElementTypeSecureTextField type="XCUIElementTypeSecureTextField" name="passwordField" label="Password" enabled="true" visible="true" x="50" y="260" width="290" height="44"/>
         <XCUIElementTypeStaticText type="XCUIElementTypeStaticText" label="Welcome to the app" enabled="true" visible="true" x="50" y="320" width="290" height="30"/>
         <XCUIElementTypeButton type="XCUIElementTypeButton" name="settingsButton" label="Settings" enabled="false" visible="true" x="50" y="400" width="100" height="40"/>
-        <XCUIElementTypeSwitch type="XCUIElementTypeSwitch" name="notifySwitch" label="Notifications" enabled="true" visible="true" selected="true" x="250" y="400" width="60" height="40"/>
+        <XCUIElementTypeButton type="XCUIElementTypeButton" name="segmentThis" label="This occurrence" enabled="true" visible="true" traits="Selected, Button" x="250" y="400" width="60" height="40"/>
       </XCUIElementTypeOther>
     </XCUIElementTypeWindow>
   </XCUIElementTypeApplication>
@@ -125,8 +125,8 @@ func TestFilterBySelectorStateFilters(t *testing.T) {
 	if len(filtered) != 1 {
 		t.Errorf("Expected 1 selected element, got %d", len(filtered))
 	}
-	if filtered[0].Name != "notifySwitch" {
-		t.Errorf("Expected notify switch, got %s", filtered[0].Name)
+	if filtered[0].Name != "segmentThis" {
+		t.Errorf("Expected the selected segment, got %s", filtered[0].Name)
 	}
 }
 
@@ -549,7 +549,7 @@ func TestMatchesTextWithNewlines(t *testing.T) {
 func TestParsePageSourceWithElementAttributes(t *testing.T) {
 	xmlData := `<?xml version="1.0" encoding="UTF-8"?>
 <AppiumAUT>
-  <XCUIElementTypeTextField name="myField" label="My Field" value="Current Value" placeholderValue="Placeholder" enabled="true" visible="true" selected="false" focused="true" x="10" y="20" width="200" height="44"/>
+  <XCUIElementTypeTextField name="myField" label="My Field" value="Current Value" placeholderValue="Placeholder" enabled="true" visible="true" traits="" x="10" y="20" width="200" height="44"/>
 </AppiumAUT>`
 
 	elements, err := ParsePageSource(xmlData)
@@ -583,41 +583,32 @@ func TestParsePageSourceWithElementAttributes(t *testing.T) {
 	if elem.Selected {
 		t.Error("Expected selected=false")
 	}
-	if !elem.Focused {
-		t.Error("Expected focused=true")
-	}
 }
 
-func TestSelectByIndex(t *testing.T) {
-	candidates := []*ParsedElement{
-		{Label: "First", Depth: 1},
-		{Label: "Second", Depth: 3}, // deepest
-		{Label: "Third", Depth: 2},
-	}
-
-	tests := []struct {
-		name     string
-		index    string
-		expected string
+// Selection is read from WDA's traits list; a selected attribute (which
+// WDA's source never emits) is not read.
+func TestParsePageSourceSelectedFromTraits(t *testing.T) {
+	cases := []struct {
+		attrs string
+		want  bool
 	}{
-		{"no index returns deepest", "", "Second"},
-		{"index 0 returns first", "0", "First"},
-		{"index 1 returns second", "1", "Second"},
-		{"index 2 returns third", "2", "Third"},
-		{"index -1 returns last", "-1", "Third"},
-		{"index -2 returns second", "-2", "Second"},
-		{"out of range defaults to first", "99", "First"},
-		{"negative out of range defaults to first", "-99", "First"},
-		{"non-numeric defaults to first", "abc", "First"},
+		{`traits="Button, Selected"`, true},
+		{`traits="Button"`, false},
+		{``, false},
+		{`selected="true"`, false},
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := SelectByIndex(candidates, tt.index)
-			if got.Label != tt.expected {
-				t.Errorf("SelectByIndex(index=%q) = %q, want %q", tt.index, got.Label, tt.expected)
-			}
-		})
+	for _, c := range cases {
+		xmlData := `<AppiumAUT><XCUIElementTypeOther name="seg" enabled="true" x="0" y="0" width="10" height="10" ` + c.attrs + `/></AppiumAUT>`
+		elements, err := ParsePageSource(xmlData)
+		if err != nil {
+			t.Fatalf("%s: ParsePageSource failed: %v", c.attrs, err)
+		}
+		if len(elements) != 1 {
+			t.Fatalf("%s: expected 1 element, got %d", c.attrs, len(elements))
+		}
+		if elements[0].Selected != c.want {
+			t.Errorf("%s: Selected = %v, want %v", c.attrs, elements[0].Selected, c.want)
+		}
 	}
 }
 
@@ -655,39 +646,3 @@ func TestFilterOutOfBounds(t *testing.T) {
 		}
 	}
 }
-
-// TestHasVisibleDescendant covers the rescue heuristic for RN container
-// testIDs vs hidden-but-still-mounted screens.
-func TestHasVisibleDescendant(t *testing.T) {
-	// RN-style container: parent visible=false, child visible=true
-	rnChild := &ParsedElement{Name: "child", Displayed: true}
-	rnContainer := &ParsedElement{Name: "rn-container", Displayed: false, Children: []*ParsedElement{rnChild}}
-	rnChild.Parent = rnContainer
-
-	if !HasVisibleDescendant(rnContainer) {
-		t.Error("RN container with visible child should be rescuable")
-	}
-
-	// Hidden screen: container visible=false, all descendants visible=false
-	hiddenChild := &ParsedElement{Name: "login-button", Displayed: false}
-	hiddenInner := &ParsedElement{Name: "form", Displayed: false, Children: []*ParsedElement{hiddenChild}}
-	hiddenChild.Parent = hiddenInner
-	hiddenContainer := &ParsedElement{Name: "login-screen", Displayed: false, Children: []*ParsedElement{hiddenInner}}
-	hiddenInner.Parent = hiddenContainer
-
-	if HasVisibleDescendant(hiddenContainer) {
-		t.Error("hidden screen with all-invisible descendants must NOT be rescuable")
-	}
-	if HasVisibleDescendant(hiddenChild) {
-		t.Error("leaf invisible element must NOT be rescuable")
-	}
-
-	// Deep nesting: visible descendant several levels down still rescues
-	leaf := &ParsedElement{Name: "deep-text", Displayed: true}
-	mid := &ParsedElement{Name: "mid", Displayed: false, Children: []*ParsedElement{leaf}}
-	root := &ParsedElement{Name: "root", Displayed: false, Children: []*ParsedElement{mid}}
-	if !HasVisibleDescendant(root) {
-		t.Error("deep visible descendant should rescue ancestor")
-	}
-}
-

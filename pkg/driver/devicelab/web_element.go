@@ -16,6 +16,16 @@ type WebElement struct {
 
 func (w *WebElement) Info() *core.ElementInfo { return w.info }
 
+// webFinderNote marks an answer from the WebView finder, whose element only Rod can type into.
+const webFinderNote = "found by the WebView finder"
+
+// webAnswer is a find's answer from the WebView finder.
+func webAnswer(e core.Element) *core.ElementInfo {
+	info := *e.Info()
+	info.MatchNote = webFinderNote
+	return &info
+}
+
 func (w *WebElement) Text() (string, error) { return w.elem.Text() }
 
 func (w *WebElement) Input(text string) error { return w.elem.Input(text) }

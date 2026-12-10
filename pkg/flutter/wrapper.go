@@ -93,7 +93,7 @@ func (d *FlutterDriver) Execute(step flow.Step) *core.CommandResult {
 	}
 
 	sel := extractSelector(step)
-	if sel == nil || sel.IsEmpty() || (sel.Text == "" && sel.ID == "") {
+	if sel == nil || sel.IsEmpty() || (sel.Text == "" && sel.ID == "") || !flow.OnlyFields(*sel, "text", "id") {
 		return d.inner.Execute(step)
 	}
 
@@ -591,6 +591,9 @@ func extractSelector(step flow.Step) *flow.Selector {
 func (d *FlutterDriver) Screenshot() ([]byte, error)       { return d.inner.Screenshot() }
 func (d *FlutterDriver) Hierarchy() ([]byte, error)         { return d.inner.Hierarchy() }
 func (d *FlutterDriver) GetState() *core.StateSnapshot      { return d.inner.GetState() }
+func (d *FlutterDriver) UnreadableFields(sel flow.Selector) []string {
+	return d.inner.UnreadableFields(sel)
+}
 func (d *FlutterDriver) GetPlatformInfo() *core.PlatformInfo { return d.inner.GetPlatformInfo() }
 func (d *FlutterDriver) SetFindTimeout(ms int) {
 	d.findTimeoutMs = ms

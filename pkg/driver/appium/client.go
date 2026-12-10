@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 	"github.com/devicelab-dev/maestro-runner/pkg/logger"
 )
 
@@ -100,6 +101,7 @@ func (c *Client) Connect(capabilities map[string]interface{}) error {
 	}
 
 	// Extract platform, device info, and device type from capabilities
+	c.platform = ""
 	if caps, ok := value["capabilities"].(map[string]interface{}); ok {
 		c.sessionCaps = caps
 		if platform, ok := caps["platformName"].(string); ok {
@@ -133,6 +135,13 @@ func (c *Client) Connect(capabilities map[string]interface{}) error {
 			// Simulator UDIDs are UUID format (8-4-4-4-12 hex with dashes)
 			c.isRealDevice = !isUUIDFormat(udid)
 		}
+	}
+
+	// Selector matching is per platform, so one with no readable fields fails the session.
+	if _, ok := readableFields[c.platform]; !ok {
+		platform := c.platform
+		_ = c.Disconnect()
+		return fmt.Errorf("appium session platformName %q is neither iOS nor Android", platform)
 	}
 
 	// Get screen size
@@ -297,7 +306,7 @@ func (c *Client) FindElement(strategy, value string) (string, error) {
 
 	elemValue, ok := resp["value"].(map[string]interface{})
 	if !ok {
-		return "", fmt.Errorf("element not found")
+		return "", fmt.Errorf("find element response has no element value: %v", resp["value"])
 	}
 
 	// Check for error
@@ -824,6 +833,10 @@ func (c *Client) request(method, path string, body interface{}) (map[string]inte
 		if errMsg, ok := errValue["message"].(string); ok {
 			if errType, ok := errValue["error"].(string); ok {
 				logger.Error("Appium %s %s returned error (%dms): %s: %s", method, path, duration, errType, errMsg)
+				// W3C "no such element" is the server's answer that nothing matches.
+				if errType == "no such element" {
+					return result, fmt.Errorf("%s: %s: %w", errType, errMsg, flow.ErrNoMatch)
+				}
 				return result, fmt.Errorf("%s: %s", errType, errMsg)
 			}
 		}

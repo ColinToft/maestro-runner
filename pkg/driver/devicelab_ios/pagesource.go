@@ -2,7 +2,6 @@ package devicelab_ios
 
 import (
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
@@ -34,9 +33,6 @@ func matchesSelector(n *SnapshotNode, sel flow.Selector) bool {
 		return false
 	}
 	if sel.Selected != nil && n.Selected != *sel.Selected {
-		return false
-	}
-	if sel.Focused != nil && n.Focused != *sel.Focused {
 		return false
 	}
 
@@ -184,20 +180,4 @@ func round(f float64) float64 {
 		return float64(int(f + 0.5))
 	}
 	return float64(int(f - 0.5))
-}
-
-// selectByIndex picks one element from a multi-match using selector.Index.
-// Supports numeric indices (0, 1, …) and the special string "0" for first.
-func selectByIndex(candidates []*SnapshotNode, index string) *SnapshotNode {
-	if len(candidates) == 0 {
-		return nil
-	}
-	if index == "" {
-		return candidates[0]
-	}
-	i, err := strconv.Atoi(index)
-	if err != nil || i < 0 || i >= len(candidates) {
-		return candidates[0]
-	}
-	return candidates[i]
 }

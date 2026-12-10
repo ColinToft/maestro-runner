@@ -7,13 +7,13 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 	"github.com/devicelab-dev/maestro-runner/pkg/logger"
 )
 
@@ -427,17 +427,17 @@ func (c *Client) FindElement(using, value string) (string, error) {
 	}
 
 	if val, ok := resp["value"].(map[string]interface{}); ok {
-		if elem, ok := val["ELEMENT"].(string); ok {
+		if elem, ok := val["ELEMENT"].(string); ok && elem != "" {
 			return elem, nil
 		}
 		// W3C format
 		for k, v := range val {
-			if str, ok := v.(string); ok && k != "error" {
+			if str, ok := v.(string); ok && str != "" && k != "error" {
 				return str, nil
 			}
 		}
 	}
-	return "", fmt.Errorf("element not found")
+	return "", fmt.Errorf("WDA find answered no element id: %v", resp["value"])
 }
 
 // FindElements finds multiple elements.
@@ -663,14 +663,12 @@ type wdaError struct {
 
 func (e *wdaError) Error() string { return "WDA error: " + e.Message }
 
-// isElementGone reports whether WDA answered that the element no longer
-// exists: it left the tree after a query matched it.
-func isElementGone(err error) bool {
-	var we *wdaError
-	if !errors.As(err, &we) {
-		return false
+// Unwrap makes WDA's "no such element" and "stale element reference" codes flow.ErrNoMatch: no element answers.
+func (e *wdaError) Unwrap() error {
+	if e.Code == "no such element" || e.Code == "stale element reference" {
+		return flow.ErrNoMatch
 	}
-	return we.Code == "no such element" || we.Code == "stale element reference"
+	return nil
 }
 
 func (c *Client) parseResponse(resp *http.Response) (map[string]interface{}, error) {

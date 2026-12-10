@@ -39,6 +39,11 @@ type Driver interface {
 	// When set, driver polling loops use this as the parent context so that
 	// external cancellation (e.g. runFlow timeout) can interrupt them.
 	SetContext(ctx context.Context)
+
+	// UnreadableFields names the fields of sel, its nested anchors included,
+	// that this driver would not read; the executor asks once per top-level
+	// selector and refuses a step for which it names any.
+	UnreadableFields(sel flow.Selector) []string
 }
 
 // CommandResult represents the outcome of executing a single command

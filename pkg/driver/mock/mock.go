@@ -122,6 +122,9 @@ func (d *Driver) GetState() *core.StateSnapshot {
 	}
 }
 
+// UnreadableFields implements core.Driver: the mock reads every field.
+func (d *Driver) UnreadableFields(flow.Selector) []string { return nil }
+
 // GetPlatformInfo returns mock platform info.
 func (d *Driver) GetPlatformInfo() *core.PlatformInfo {
 	return &core.PlatformInfo{

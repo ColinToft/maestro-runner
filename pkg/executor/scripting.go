@@ -234,10 +234,15 @@ func (se *ScriptEngine) EvalCondition(script string) (bool, error) {
 
 // ResolvePath resolves a relative path against the flow directory.
 func (se *ScriptEngine) ResolvePath(path string) string {
-	if filepath.IsAbs(path) || se.flowDir == "" {
+	return resolveFlowPath(se.flowDir, path)
+}
+
+// resolveFlowPath resolves path against dir, the directory of the flow that names it.
+func resolveFlowPath(dir, path string) string {
+	if filepath.IsAbs(path) || dir == "" {
 		return path
 	}
-	return filepath.Join(se.flowDir, path)
+	return filepath.Join(dir, path)
 }
 
 // ============================================
@@ -363,17 +368,13 @@ func (se *ScriptEngine) ExecuteAssertTrue(step *flow.AssertTrueStep) *core.Comma
 
 // ExecuteAssertCondition handles assertCondition step.
 func (se *ScriptEngine) ExecuteAssertCondition(ctx context.Context, step *flow.AssertConditionStep, driver core.Driver) *core.CommandResult {
-	cond := step.Condition
+	cond := se.expandCondition(step.Condition)
 
-	// Check platform condition
-	if cond.Platform != "" {
-		info := driver.GetPlatformInfo()
-		if info != nil && !strings.EqualFold(info.Platform, cond.Platform) {
-			// Skip on wrong platform (not a failure)
-			return &core.CommandResult{
-				Success: true,
-				Message: fmt.Sprintf("Skipped on platform %s", info.Platform),
-			}
+	// Skip on wrong platform (not a failure)
+	if conditionRuledOut(cond, driver) {
+		return &core.CommandResult{
+			Success: true,
+			Message: fmt.Sprintf("Skipped on platform %s", driver.GetPlatformInfo().Platform),
 		}
 	}
 
@@ -430,15 +431,23 @@ func (se *ScriptEngine) ExecuteAssertCondition(ctx context.Context, step *flow.A
 	}
 }
 
+// conditionRuledOut reports whether a condition's platform: key names a
+// platform other than the driver's; such a condition reads nothing else.
+func conditionRuledOut(cond flow.Condition, driver core.Driver) bool {
+	if cond.Platform == "" {
+		return false
+	}
+	info := driver.GetPlatformInfo()
+	return info != nil && !strings.EqualFold(cond.Platform, info.Platform)
+}
+
 // CheckCondition evaluates a flow.Condition and returns true if met.
 func (se *ScriptEngine) CheckCondition(ctx context.Context, cond flow.Condition, driver core.Driver) bool {
+	cond = se.expandCondition(cond)
+
 	// Check platform (first — no device call needed)
-	if cond.Platform != "" {
-		if info := driver.GetPlatformInfo(); info != nil {
-			if !strings.EqualFold(cond.Platform, info.Platform) {
-				return false
-			}
-		}
+	if conditionRuledOut(cond, driver) {
+		return false
 	}
 
 	// Check visible
@@ -536,42 +545,18 @@ func (se *ScriptEngine) ParseInt(s string, defaultVal int) int {
 	return defaultVal
 }
 
-// ExpandStep expands variables in all string fields of a step.
-// Note: This modifies the step in place. For steps used in loops,
-// the parser creates fresh instances each iteration.
-func (se *ScriptEngine) ExpandStep(step flow.Step) {
+// ExpandStep returns a copy of step with its variables expanded; step itself
+// is never changed, so a step run again reads the variables as they are then.
+// A condition's selectors are expanded at each evaluation instead.
+func (se *ScriptEngine) ExpandStep(step flow.Step) flow.Step {
+	step = flow.CopyStep(step)
+	flow.ReplaceSelectors(step, se.expandSelector)
 	switch s := step.(type) {
 	case *flow.InputTextStep:
 		s.Text = se.ExpandVariables(s.Text)
-		s.Selector = *se.expandSelector(&s.Selector)
-	case *flow.TapOnStep:
-		s.Selector = *se.expandSelector(&s.Selector)
-	case *flow.DoubleTapOnStep:
-		s.Selector = *se.expandSelector(&s.Selector)
-	case *flow.LongPressOnStep:
-		s.Selector = *se.expandSelector(&s.Selector)
-	case *flow.AssertVisibleStep:
-		s.Selector = *se.expandSelector(&s.Selector)
-	case *flow.AssertNotVisibleStep:
-		s.Selector = *se.expandSelector(&s.Selector)
-	case *flow.WaitUntilStep:
-		if s.Visible != nil {
-			s.Visible = se.expandSelector(s.Visible)
-		}
-		if s.NotVisible != nil {
-			s.NotVisible = se.expandSelector(s.NotVisible)
-		}
 	case *flow.ScrollUntilVisibleStep:
-		s.Element = *se.expandSelector(&s.Element)
 		s.Direction = se.ExpandVariables(s.Direction)
 	case *flow.SwipeStep:
-		// SwipeStep was missing here entirely: a swipe selector with
-		// ${output.x} (e.g. element-targeted swipe-to-delete on a
-		// date-suffixed row id) kept the literal "${output.x}" and could
-		// never match.
-		if s.Selector != nil {
-			s.Selector = se.expandSelector(s.Selector)
-		}
 		s.Direction = se.ExpandVariables(s.Direction)
 		s.Start = se.ExpandVariables(s.Start)
 		s.End = se.ExpandVariables(s.End)
@@ -579,18 +564,19 @@ func (se *ScriptEngine) ExpandStep(step flow.Step) {
 		if str, ok := s.EnabledRaw.(string); ok {
 			s.Enabled = parseBoolExpr(se.ExpandVariables(str))
 		}
-	case *flow.CopyTextFromStep:
-		s.Selector = *se.expandSelector(&s.Selector)
 	case *flow.LaunchAppStep:
 		s.AppID = se.ExpandVariables(s.AppID)
-		for k, v := range s.Arguments {
-			if str, ok := v.(string); ok {
-				s.Arguments[k] = se.ExpandVariables(str)
+		if s.Arguments != nil {
+			args := make(map[string]any, len(s.Arguments))
+			for k, v := range s.Arguments {
+				if str, ok := v.(string); ok {
+					v = se.ExpandVariables(str)
+				}
+				args[k] = v
 			}
+			s.Arguments = args
 		}
-		for k, v := range s.Environment {
-			s.Environment[k] = se.ExpandVariables(v)
-		}
+		s.Environment = se.expandMap(s.Environment)
 	case *flow.StopAppStep:
 		s.AppID = se.ExpandVariables(s.AppID)
 	case *flow.KillAppStep:
@@ -605,23 +591,39 @@ func (se *ScriptEngine) ExpandStep(step flow.Step) {
 		s.File = se.ExpandVariables(s.File)
 		s.ElseFile = se.ExpandVariables(s.ElseFile)
 		if s.When != nil {
-			if s.When.Visible != nil {
-				s.When.Visible = se.expandSelector(s.When.Visible)
-			}
-			if s.When.NotVisible != nil {
-				s.When.NotVisible = se.expandSelector(s.When.NotVisible)
-			}
-			if s.When.Script != "" {
-				s.When.Script = se.ExpandVariables(s.When.Script)
-			}
-			if s.When.Platform != "" {
-				s.When.Platform = se.ExpandVariables(s.When.Platform)
-			}
+			when := *s.When
+			when.Script = se.ExpandVariables(when.Script)
+			when.Platform = se.ExpandVariables(when.Platform)
+			s.When = &when
 		}
-		for k, v := range s.Env {
-			s.Env[k] = se.ExpandVariables(v)
-		}
+		s.Env = se.expandMap(s.Env)
+	case *flow.RetryStep:
+		s.File = se.ExpandVariables(s.File)
+	case *flow.RepeatStep:
+		s.While.Platform = se.ExpandVariables(s.While.Platform)
+	case *flow.AssertConditionStep:
+		s.Condition.Platform = se.ExpandVariables(s.Condition.Platform)
 	}
+	return step
+}
+
+// expandMap returns a copy of m with its values expanded; nil stays nil.
+func (se *ScriptEngine) expandMap(m map[string]string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = se.ExpandVariables(v)
+	}
+	return out
+}
+
+// expandCondition returns a copy of cond whose selectors read the variables as they are now.
+func (se *ScriptEngine) expandCondition(cond flow.Condition) flow.Condition {
+	cond.Visible = se.expandSelector(cond.Visible)
+	cond.NotVisible = se.expandSelector(cond.NotVisible)
+	return cond
 }
 
 // expandSelector expands variables in selector fields and returns a copy.
@@ -648,6 +650,7 @@ func (se *ScriptEngine) expandSelector(sel *flow.Selector) *flow.Selector {
 	expanded.LeftOf = se.expandSelector(sel.LeftOf)
 	expanded.RightOf = se.expandSelector(sel.RightOf)
 	expanded.ContainsChild = se.expandSelector(sel.ContainsChild)
+	expanded.InsideOf = se.expandSelector(sel.InsideOf)
 	if len(sel.ContainsDescendants) > 0 {
 		expanded.ContainsDescendants = make([]*flow.Selector, len(sel.ContainsDescendants))
 		for i, child := range sel.ContainsDescendants {

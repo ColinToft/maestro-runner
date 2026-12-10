@@ -1345,35 +1345,6 @@ func TestEscapeUIAutomatorString(t *testing.T) {
 }
 
 // =============================================================================
-// buildStateFilters
-// =============================================================================
-
-func TestBuildStateFilters(t *testing.T) {
-	tr, fa := true, false
-	cases := []struct {
-		name string
-		sel  flow.Selector
-		want string
-	}{
-		{"empty", flow.Selector{}, ""},
-		{"enabled=true", flow.Selector{Enabled: &tr}, ".enabled(true)"},
-		{"enabled=false", flow.Selector{Enabled: &fa}, ".enabled(false)"},
-		{"selected=true", flow.Selector{Selected: &tr}, ".selected(true)"},
-		{"checked=true", flow.Selector{Checked: &tr}, ".checked(true)"},
-		{"focused=true", flow.Selector{Focused: &tr}, ".focused(true)"},
-		{"multi", flow.Selector{Enabled: &tr, Selected: &fa},
-			".enabled(true).selected(false)"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := buildStateFilters(c.sel); got != c.want {
-				t.Errorf("got %q, want %q", got, c.want)
-			}
-		})
-	}
-}
-
-// =============================================================================
 // calculateTimeout
 // =============================================================================
 
@@ -1899,7 +1870,7 @@ func TestDoubleTapOn_Success(t *testing.T) {
 
 func TestDoubleTapOn_NotFound(t *testing.T) {
 	client := &scriptedClickClient{scriptedClient: &scriptedClient{trackingClient: newTrackingClient()}}
-	client.findElementErr = errors.New("not found")
+	client.findElementErr = fmt.Errorf("not found: %w", flow.ErrNoMatch)
 	driver := New(client, &core.PlatformInfo{}, &mockShell{})
 	step := &flow.DoubleTapOnStep{
 		Selector: flow.Selector{ID: "missing"},
@@ -1969,7 +1940,7 @@ func TestAssertVisible_Success(t *testing.T) {
 
 func TestAssertVisible_NotFound(t *testing.T) {
 	client := &scriptedClient{trackingClient: newTrackingClient()}
-	client.findElementErr = errors.New("not found")
+	client.findElementErr = fmt.Errorf("not found: %w", flow.ErrNoMatch)
 	driver := New(client, &core.PlatformInfo{}, &mockShell{})
 	step := &flow.AssertVisibleStep{
 		Selector: flow.Selector{ID: "missing"},
@@ -2079,7 +2050,7 @@ func TestEraseText_DefaultCharacters(t *testing.T) {
 
 func TestAssertNotVisible_ElementMissing(t *testing.T) {
 	client := &scriptedClient{trackingClient: newTrackingClient()}
-	client.findElementErr = errors.New("not found")
+	client.findElementErr = fmt.Errorf("not found: %w", flow.ErrNoMatch)
 	driver := New(client, &core.PlatformInfo{}, &mockShell{})
 	res := driver.assertNotVisible(&flow.AssertNotVisibleStep{
 		Selector: flow.Selector{ID: "missing"},
@@ -2327,7 +2298,7 @@ func TestCopyTextFrom_Success(t *testing.T) {
 
 func TestCopyTextFrom_NotFound(t *testing.T) {
 	client := &scriptedClient{trackingClient: newTrackingClient()}
-	client.findElementErr = errors.New("not found")
+	client.findElementErr = fmt.Errorf("not found: %w", flow.ErrNoMatch)
 	driver := New(client, &core.PlatformInfo{}, &mockShell{})
 	res := driver.copyTextFrom(&flow.CopyTextFromStep{
 		Selector: flow.Selector{ID: "x"},
@@ -2361,7 +2332,7 @@ func TestWaitUntil_Visible_Success(t *testing.T) {
 
 func TestWaitUntil_NotVisible_Success(t *testing.T) {
 	client := &scriptedClient{trackingClient: newTrackingClient()}
-	client.findElementErr = errors.New("not found")
+	client.findElementErr = fmt.Errorf("not found: %w", flow.ErrNoMatch)
 	driver := New(client, &core.PlatformInfo{}, &mockShell{})
 
 	sel := flow.Selector{ID: "el"}
@@ -2376,7 +2347,7 @@ func TestWaitUntil_NotVisible_Success(t *testing.T) {
 
 func TestWaitUntil_Visible_Timeout(t *testing.T) {
 	client := &scriptedClient{trackingClient: newTrackingClient()}
-	client.findElementErr = errors.New("not found")
+	client.findElementErr = fmt.Errorf("not found: %w", flow.ErrNoMatch)
 	driver := New(client, &core.PlatformInfo{}, &mockShell{})
 
 	sel := flow.Selector{ID: "el"}
@@ -2443,63 +2414,29 @@ func TestTravel_ShellError(t *testing.T) {
 }
 
 // =============================================================================
-// getRelativeFilter / applyRelativeFilter
+// pageTree.Relate
 // =============================================================================
 
-func TestGetRelativeFilter(t *testing.T) {
-	anchor := &flow.Selector{Text: "anchor"}
-	cases := []struct {
-		name string
-		sel  flow.Selector
-		want relativeFilterType
-	}{
-		{"below", flow.Selector{Below: anchor}, filterBelow},
-		{"above", flow.Selector{Above: anchor}, filterAbove},
-		{"leftOf", flow.Selector{LeftOf: anchor}, filterLeftOf},
-		{"rightOf", flow.Selector{RightOf: anchor}, filterRightOf},
-		{"childOf", flow.Selector{ChildOf: anchor}, filterChildOf},
-		{"containsChild", flow.Selector{ContainsChild: anchor}, filterContainsChild},
-		{"insideOf", flow.Selector{InsideOf: anchor}, filterInsideOf},
-		{"none", flow.Selector{}, filterNone},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got, ft := getRelativeFilter(c.sel)
-			if ft != c.want {
-				t.Errorf("filter type: got %v, want %v", ft, c.want)
-			}
-			if c.want == filterNone {
-				if got != nil {
-					t.Errorf("expected nil selector for none, got %+v", got)
-				}
-			} else if got == nil {
-				t.Errorf("expected non-nil anchor selector for %s", c.name)
-			}
-		})
-	}
-}
-
-func TestApplyRelativeFilter(t *testing.T) {
+func TestPageTreeRelateAppliesEachRelation(t *testing.T) {
 	anchor := makeElement(0, 100, 50, 50, 0)
 	below := makeElement(0, 200, 10, 10, 0)
 	above := makeElement(0, 50, 10, 10, 0)
 	elems := []*ParsedElement{below, above}
 
 	cases := []struct {
-		ft     relativeFilterType
+		ft     flow.Relation
 		expect int
 	}{
-		{filterBelow, 1},         // only "below"
-		{filterAbove, 1},         // only "above"
-		{filterLeftOf, 0},        // none have a smaller right edge than anchor.left=0
-		{filterRightOf, 0},
-		{filterChildOf, 0},
-		{filterContainsChild, 0},
-		{filterInsideOf, 0},
-		{filterNone, 2},          // default returns input unchanged
+		{flow.RelBelow, 1},         // only "below"
+		{flow.RelAbove, 1},         // only "above"
+		{flow.RelLeftOf, 0},        // none have a smaller right edge than anchor.left=0
+		{flow.RelRightOf, 0},
+		{flow.RelChildOf, 0},
+		{flow.RelContainsChild, 0},
+		{flow.RelInsideOf, 0},
 	}
 	for _, c := range cases {
-		got := applyRelativeFilter(elems, anchor, c.ft)
+		got := pageTree(elems).Relate(elems, anchor, c.ft)
 		if len(got) != c.expect {
 			t.Errorf("filter %v: got %d results, want %d", c.ft, len(got), c.expect)
 		}

@@ -17,6 +17,7 @@ import (
 	"github.com/devicelab-dev/maestro-runner/pkg/report"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/launcher"
+	"github.com/go-rod/rod/lib/launcher/flags"
 	"github.com/go-rod/rod/lib/proto"
 )
 
@@ -26,6 +27,7 @@ const (
 	optionalFindTimeoutMs      = 7000
 	defaultViewportW           = 1280
 	defaultViewportH           = 800
+	browserExitTimeout         = 10 * time.Second
 )
 
 // Config holds browser driver configuration.
@@ -41,14 +43,11 @@ type Config struct {
 
 // Driver implements core.Driver for desktop browser testing using Rod + CDP.
 type Driver struct {
-	browser *rod.Browser
-	page    *rod.Page
-	config  Config
-
-	// When ownsProfile, launcher's profile directory is a throwaway one that
-	// Close deletes; a caller-supplied UserDataDir is the caller's to keep.
-	launcher    *launcher.Launcher
-	ownsProfile bool
+	browser  *rod.Browser
+	launcher *launcher.Launcher
+	ownedDir string // profile New created; removed once the browser exits
+	page     *rod.Page
+	config   Config
 
 	findTimeoutMs int
 	clipboard     string
@@ -74,9 +73,6 @@ type Driver struct {
 	// Console capture
 	consoleLogs []ConsoleEntry
 	consoleMu   sync.Mutex
-
-	// Selector validation dedup
-	warnedFields map[string]bool
 
 	closeOnce sync.Once
 	closeErr  error
@@ -105,47 +101,43 @@ func New(cfg Config) (*Driver, error) {
 		Set("disable-background-timer-throttling").
 		Set("disable-component-update").
 		Set("password-store", "basic")
-	if cfg.UserDataDir != "" {
-		// Persistent profile: cookies / localStorage / extensions survive
-		// across runs. Caller is responsible for the directory's lifecycle.
-		l = l.Set("user-data-dir", cfg.UserDataDir)
+	// A caller's UserDataDir persists across runs and is the caller's to
+	// remove; without one, the driver owns a fresh profile for this browser.
+	profileDir, ownedDir := cfg.UserDataDir, ""
+	if profileDir == "" {
+		dir, err := os.MkdirTemp("", "maestro-cdp-profile-*")
+		if err != nil {
+			return nil, fmt.Errorf("failed to create browser profile: %w", err)
+		}
+		profileDir, ownedDir = dir, dir
 	}
-	l = l.Bin(chromeBin)
+	l = l.Set(flags.UserDataDir, profileDir).Bin(chromeBin)
 
 	// Write Chrome preferences to disable password manager and breach detection
-	if dataDir := l.Get("user-data-dir"); dataDir != "" {
-		writeChromePref(dataDir)
-	}
+	writeChromePref(profileDir)
 
-	ownsProfile := cfg.UserDataDir == ""
 	controlURL, err := l.Launch()
 	if err != nil {
-		// A failed Launch has killed or never started the process, and may
-		// never signal its exit, so the profile goes directly.
-		if ownsProfile {
-			_ = os.RemoveAll(l.Get("user-data-dir"))
-		}
+		_ = os.RemoveAll(ownedDir)
 		return nil, fmt.Errorf("failed to launch browser: %w", err)
 	}
-	// The browser is running: a failure now kills it and drops its profile.
-	fail := func(err error) (*Driver, error) {
-		l.Kill()
-		if ownsProfile {
-			removeProfile(l)
+	started := false
+	defer func() {
+		if !started {
+			endBrowser(l, true, ownedDir)
 		}
-		return nil, err
-	}
+	}()
 
 	// Connect with NoDefaultDevice so we control the viewport
 	browser := rod.New().ControlURL(controlURL).NoDefaultDevice()
 	if err := browser.Connect(); err != nil {
-		return fail(fmt.Errorf("failed to connect to browser: %w", err))
+		return nil, fmt.Errorf("failed to connect to browser: %w", err)
 	}
 
 	// Create a new page
 	page, err := browser.Page(proto.TargetCreateTarget{})
 	if err != nil {
-		return fail(fmt.Errorf("failed to create page: %w", err))
+		return nil, fmt.Errorf("failed to create page: %w", err)
 	}
 
 	// Set viewport
@@ -154,28 +146,27 @@ func New(cfg Config) (*Driver, error) {
 		Height: cfg.ViewportH,
 	})
 	if err != nil {
-		return fail(fmt.Errorf("failed to set viewport: %w", err))
+		return nil, fmt.Errorf("failed to set viewport: %w", err)
 	}
 
 	// Inject JS helper (persists across navigations)
 	_, err = page.EvalOnNewDocument(jsHelperCode)
 	if err != nil {
-		return fail(fmt.Errorf("failed to inject JS helper: %w", err))
+		return nil, fmt.Errorf("failed to inject JS helper: %w", err)
 	}
 
 	d := &Driver{
 		browser:       browser,
+		launcher:      l,
+		ownedDir:      ownedDir,
 		page:          page,
 		config:        cfg,
-		launcher:      l,
-		ownsProfile:   ownsProfile,
 		findTimeoutMs: defaultFindTimeoutMs,
 		viewportW:     cfg.ViewportW,
 		viewportH:     cfg.ViewportH,
 		dialogCh:      make(chan *proto.PageJavascriptDialogOpening, 10),
 		stopCh:        make(chan struct{}),
 		tabLabels:     make(map[string]*rod.Page),
-		warnedFields:  make(map[string]bool),
 	}
 
 	// Start background handlers
@@ -186,17 +177,49 @@ func New(cfg Config) (*Driver, error) {
 	// Navigate to initial URL if provided
 	if cfg.URL != "" {
 		if err := page.Navigate(cfg.URL); err != nil {
-			return fail(fmt.Errorf("failed to navigate to %s: %w", cfg.URL, err))
+			return nil, fmt.Errorf("failed to navigate to %s: %w", cfg.URL, err)
 		}
 		if err := page.WaitLoad(); err != nil {
-			return fail(fmt.Errorf("failed to load %s: %w", cfg.URL, err))
+			return nil, fmt.Errorf("failed to load %s: %w", cfg.URL, err)
 		}
 		p := page.Timeout(5 * time.Second)
 		_ = p.WaitDOMStable(300*time.Millisecond, 0)
 		d.network.waitForIdle(5*time.Second, 500*time.Millisecond)
 	}
 
+	started = true
 	return d, nil
+}
+
+// endBrowser waits for a launched browser to exit, killing it at once when
+// kill is set or after browserExitTimeout, then removes ownedDir if set.
+func endBrowser(l *launcher.Launcher, kill bool, ownedDir string) {
+	// Cleanup blocks until exit, then removes the user-data-dir flag's
+	// directory; with the flag deleted it only waits, and removal stays ours.
+	l.Delete(flags.UserDataDir)
+	exited := make(chan struct{})
+	go func() {
+		l.Cleanup()
+		close(exited)
+	}()
+	if !kill {
+		select {
+		case <-exited:
+		case <-time.After(browserExitTimeout):
+			kill = true
+		}
+	}
+	if kill {
+		l.Kill()
+		select {
+		case <-exited:
+		case <-time.After(browserExitTimeout):
+			log.Printf("[browser] pid %d still running %v after kill", l.PID(), browserExitTimeout)
+		}
+	}
+	if ownedDir != "" {
+		_ = os.RemoveAll(ownedDir)
+	}
 }
 
 // startDialogHandler starts a background goroutine to capture and auto-dismiss dialog events.
@@ -346,35 +369,10 @@ func (d *Driver) Close() error {
 		close(d.stopCh)
 		if d.browser != nil {
 			d.closeErr = d.browser.Close()
-		}
-		if d.ownsProfile {
-			removeProfile(d.launcher)
+			endBrowser(d.launcher, d.closeErr != nil, d.ownedDir)
 		}
 	})
 	return d.closeErr
-}
-
-const browserExitTimeout = 5 * time.Second
-
-// removeProfile deletes a launched l's profile once its browser exits, killing
-// it after browserExitTimeout; each wait is bounded, unlike rod's Cleanup.
-func removeProfile(l *launcher.Launcher) {
-	removed := make(chan struct{})
-	go func() {
-		l.Cleanup()
-		close(removed)
-	}()
-	select {
-	case <-removed:
-	case <-time.After(browserExitTimeout):
-		l.Kill()
-		select {
-		case <-removed:
-		case <-time.After(browserExitTimeout):
-			log.Printf("[browser] browser outlived kill; removing its profile anyway")
-			_ = os.RemoveAll(l.Get("user-data-dir"))
-		}
-	}
 }
 
 // networkTracker tracks in-flight network requests via CDP Network domain events.
@@ -680,6 +678,18 @@ func (d *Driver) GetState() *core.StateSnapshot {
 		Orientation:   orientation,
 		ClipboardText: d.clipboard,
 	}
+}
+
+// readableFields are the selector fields the browser finder matches.
+var readableFields = flow.SelectorFieldSet(
+	"text", "id", "css", "enabled", "selected", "checked", "focused",
+	"placeholder", "role", "textContains", "href", "alt", "title",
+	"name", "testId", "textRegex", "index",
+)
+
+// UnreadableFields implements core.Driver: any field outside readableFields, in any combination.
+func (d *Driver) UnreadableFields(sel flow.Selector) []string {
+	return flow.TreeFieldsOutside(sel, readableFields)
 }
 
 // GetPlatformInfo returns platform information.
