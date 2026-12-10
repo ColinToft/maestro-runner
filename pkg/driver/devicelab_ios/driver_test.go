@@ -96,8 +96,8 @@ func TestFindElementFailsAtOnceOnMalformedIndex(t *testing.T) {
 	}
 }
 
-// Text is a regex only by flow.LooksLikeRegex: a $ or ^ inside, or a lone
-// escape, is literal text, which the runner's literal query may answer.
+// Text is a regex only by flow.LooksLikeRegex: a $ or ^ inside, or an
+// escaped symbol, is literal text, which the runner's literal query answers.
 func TestSelectorsReadRegexByTheSharedRule(t *testing.T) {
 	cases := []struct {
 		sel     flow.Selector
@@ -105,7 +105,8 @@ func TestSelectorsReadRegexByTheSharedRule(t *testing.T) {
 	}{
 		{flow.Selector{Text: "Price $5"}, true},
 		{flow.Selector{Text: "5^2"}, true},
-		{flow.Selector{Text: `C:\path`}, true},
+		{flow.Selector{Text: `a\.b`}, true},
+		{flow.Selector{Text: `Step \d`}, false},
 		{flow.Selector{Text: "mastodon.social"}, true},
 		{flow.Selector{ID: "price$tag"}, true},
 		{flow.Selector{Text: "Total$"}, false},
@@ -126,8 +127,7 @@ func TestSelectorsReadRegexByTheSharedRule(t *testing.T) {
 		{"Price $5", "Price $5", true},
 		{"price $5", "Total: Price $5.00", true},
 		{"Price $5", "Price 5", false},
-		{`Item \d`, "Item 1", false},
-		{`Item \d`, `Item \d`, true},
+		{`Item \d`, "Item 1", true},
 		{`Item \d+`, "Item 12", true},
 		{"^Log", "Login", true},
 		{"^Log", "Blog", false},

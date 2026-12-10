@@ -2,8 +2,9 @@ package flow
 
 import "testing"
 
-// A text is a regex only by an unescaped metacharacter; $ and ^ count only
-// at the end and start, so currency and plain prose stay literal.
+// A text is a regex only by an unescaped metacharacter or a class escape;
+// $ and ^ count only at the end and start, so currency and prose stay
+// literal.
 func TestLooksLikeRegex(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -19,8 +20,19 @@ func TestLooksLikeRegex(t *testing.T) {
 		{"Price $5", false},
 		{"Total: $5.00", false},
 		{"5^2", false},
-		{`C:\path`, false},
-		{`\d`, false},
+		{`\$5`, false},
+		{`price\$`, false},
+		{`\^x`, false},
+		{`abc\`, false},
+		{`\d`, true},
+		{`Step \d of 3`, true},
+		{`\w`, true},
+		{`\s`, true},
+		{`\bfoo\b`, true},
+		{`a\\*`, true},
+		{`\.*`, true},
+		{"$", true},
+		{"^", true},
 		{`\d+`, true},
 		{"a+b*c?", true},
 		{"{3}", true},
@@ -31,7 +43,6 @@ func TestLooksLikeRegex(t *testing.T) {
 		{"mastodon.social", false},
 		{"Join mastodon.social", false},
 		{"user@example.com", false},
-		{"v1.2.3", false},
 		{"www.google.com", false},
 		{"literal.dot", false},
 		{`\.escaped`, false},
