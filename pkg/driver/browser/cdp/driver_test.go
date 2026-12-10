@@ -3118,48 +3118,6 @@ func TestResolveAXNodesStateFilter(t *testing.T) {
 	}
 }
 
-// --- Tests for looksLikeRegex ---
-
-func TestLooksLikeRegex(t *testing.T) {
-	tests := []struct {
-		input string
-		want  bool
-	}{
-		// Should detect regex
-		{"Hello.*", true},
-		{"foo.+bar", true},
-		{"test.?end", true},
-		{"a|b", true},
-		{"(group)", true},
-		{"[abc]", true},
-		{"{3}", true},
-		{"^Start", true},
-		{"End$", true},
-		{"foo*bar", true},
-		{"foo+bar", true},
-		{"foo?bar", true},
-
-		// Should NOT detect regex
-		{"Hello World", false},
-		{"simple text", false},
-		{"no.special", false},    // dot without quantifier
-		{"a.b", false},           // dot without quantifier
-		{"middle^caret", false},  // caret not at start
-		{"dollar$middle", false}, // dollar not at end
-		{"escaped\\.dot", false}, // escaped dot with quantifier (backslash prevents detection)
-		{"", false},              // empty string
-		{"abc123", false},        // alphanumeric only
-		{"hello, world!", false}, // normal punctuation
-	}
-
-	for _, tt := range tests {
-		got := looksLikeRegex(tt.input)
-		if got != tt.want {
-			t.Errorf("looksLikeRegex(%q) = %v, want %v", tt.input, got, tt.want)
-		}
-	}
-}
-
 // --- Tests for jsSelectorTypeValue ---
 
 func TestJsSelectorTypeValue(t *testing.T) {

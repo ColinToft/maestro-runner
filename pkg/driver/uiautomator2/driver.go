@@ -388,7 +388,7 @@ func buildClickableOnlyStrategies(sel flow.Selector) ([]uiautomator2.LocatorStra
 	stateFilters := uiautomator2.StateFilters(sel)
 
 	if sel.Text != "" {
-		if uiautomator2.LooksLikeRegex(sel.Text) {
+		if flow.LooksLikeRegex(sel.Text) {
 			pattern := "(?is)" + uiautomator2.EscapeQuotes(sel.Text)
 			strategies = append(strategies, uiautomator2.LocatorStrategy{
 				Strategy: uiautomator2.StrategyUIAutomator,

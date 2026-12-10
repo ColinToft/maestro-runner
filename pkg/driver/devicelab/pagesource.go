@@ -9,7 +9,6 @@ import (
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
-	"github.com/devicelab-dev/maestro-runner/pkg/uiautomator2"
 )
 
 // ParsedElement represents an element from page source XML.
@@ -276,7 +275,7 @@ func matchesID(pattern, id string) bool {
 // This matches Maestro's behavior: it checks text, hintText, and accessibilityText.
 func matchesText(pattern, text, contentDesc, hintText string) bool {
 	// Check if pattern looks like a regex
-	if uiautomator2.LooksLikeRegex(pattern) {
+	if flow.LooksLikeRegex(pattern) {
 		re, err := regexp.Compile("(?i)" + pattern)
 		if err != nil {
 			// Invalid regex - fall back to literal matching

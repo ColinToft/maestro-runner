@@ -161,51 +161,6 @@ func TestEveryUiSelectorANDsIdTextAndCSS(t *testing.T) {
 	}
 }
 
-func TestLooksLikeRegex(t *testing.T) {
-	cases := []struct {
-		in   string
-		want bool
-	}{
-		{"", false},
-		{"Hello", false},
-		{"Hello World", false},
-		{"Hello_World", false},
-		{"Login123", false},
-		{"mastodon.social", false},
-		{"Join mastodon.social", false},
-		{"user@example.com", false},
-		{"v1.2.3", false},
-		{"www.google.com", false},
-		{"literal.dot", false},
-		{`\.escaped`, false},
-		{`\*escaped`, false},
-		{"middle$x", false},
-		{"x^start", false},
-		{"$5.00", false},
-		{".*wildcard", true},
-		{".+wildcard", true},
-		{".?optional", true},
-		{".+@.+", true},
-		{"a*b", true},
-		{"a+b", true},
-		{"a?b", true},
-		{"[a-z]", true},
-		{"end]", true},
-		{"a{2,3}", true},
-		{"b}", true},
-		{"(group)", true},
-		{"close)", true},
-		{"a|b", true},
-		{"^anchor", true},
-		{"end$", true},
-	}
-	for _, c := range cases {
-		if got := LooksLikeRegex(c.in); got != c.want {
-			t.Errorf("LooksLikeRegex(%q) = %v, want %v", c.in, got, c.want)
-		}
-	}
-}
-
 func TestEscapeQuotes(t *testing.T) {
 	for in, want := range map[string]string{
 		"":         "",

@@ -115,11 +115,11 @@ func (d *Driver) searches(sel flow.Selector) ([]search, error) {
 	text := sel.Text
 	switch {
 	case sel.Role != "":
-		if looksLikeRegex(text) {
+		if flow.LooksLikeRegex(text) {
 			text = ""
 		}
 		return []search{func() (rod.Elements, error) { return d.findByAXTree(text, sel.Role, nil) }}, nil
-	case text != "" && looksLikeRegex(text):
+	case text != "" && flow.LooksLikeRegex(text):
 		return d.regexSearches(text)
 	case text != "" && sel.HasNonZeroIndex():
 		// AX queries do not reach iframes or shadow roots, which an index must count.
@@ -213,7 +213,7 @@ func textTier(node *proto.AccessibilityAXNode, content string, sel flow.Selector
 	for _, f := range []struct {
 		value   string
 		isRegex bool
-	}{{sel.Text, looksLikeRegex(sel.Text)}, {sel.TextContains, false}, {sel.TextRegex, true}} {
+	}{{sel.Text, flow.LooksLikeRegex(sel.Text)}, {sel.TextContains, false}, {sel.TextRegex, true}} {
 		switch {
 		case f.value == "":
 		case f.isRegex:
@@ -480,35 +480,4 @@ func (d *Driver) calculateTimeout(optional bool, stepTimeoutMs int) time.Duratio
 		return time.Duration(optionalFindTimeoutMs) * time.Millisecond
 	}
 	return time.Duration(d.findTimeoutMs) * time.Millisecond
-}
-
-// looksLikeRegex returns true if the text contains regex metacharacters.
-// Matches the behavior of the mobile drivers.
-func looksLikeRegex(text string) bool {
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-		if i > 0 && text[i-1] == '\\' {
-			continue
-		}
-		switch c {
-		case '.':
-			if i+1 < len(text) {
-				next := text[i+1]
-				if next == '*' || next == '+' || next == '?' {
-					return true
-				}
-			}
-		case '*', '+', '?', '[', ']', '{', '}', '|', '(', ')':
-			return true
-		case '^':
-			if i == 0 {
-				return true
-			}
-		case '$':
-			if i == len(text)-1 {
-				return true
-			}
-		}
-	}
-	return false
 }
