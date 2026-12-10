@@ -6,7 +6,6 @@ package devicelab
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -296,19 +295,19 @@ func (d *Driver) maybeLazyRetryTap() bool {
 // tapStrategies returns the chain a tap tries, clickable matches first: for
 // text and states alone the clickable text queries, else each UiSelector's
 // clickable variant. tapOn's fast path and maybeLazyRetryTap share it.
-func tapStrategies(sel flow.Selector) ([]LocatorStrategy, error) {
+func tapStrategies(sel flow.Selector) ([]uiautomator2.LocatorStrategy, error) {
 	if sel.Text != "" && flow.OnlyFields(sel, "text", "enabled", "selected", "checked", "focused") {
-		clickable, err := buildClickableOnlyStrategies(sel)
+		clickable, err := dialect.Strategies(sel, uiautomator2.ClickableOnly)
 		if err != nil {
 			return nil, err
 		}
-		all, err := buildSelectors(sel, 0)
+		all, err := dialect.Strategies(sel, uiautomator2.AnyElement)
 		if err != nil {
 			return nil, err
 		}
 		return append(clickable, all...), nil
 	}
-	return buildSelectorsForTap(sel, 0)
+	return dialect.Strategies(sel, uiautomator2.ClickableFirst)
 }
 
 // SetCDPStateFunc sets the function used to retrieve real-time CDP socket state
@@ -862,136 +861,19 @@ func (d *Driver) findElementForTap(sel flow.Selector, optional bool, stepTimeout
 	return d.findElementWithOptions(sel, optional, stepTimeoutMs, false, false)
 }
 
-// findElementDirectWithContext finds an element for tap using only UiAutomator strategies.
-// Non-clickable strategies first (fastest match), then clickable fallback. No page source.
+// findElementDirectWithContext finds an element for tap by the tap chain
+// alone, never the page source.
 func (d *Driver) findElementDirectWithContext(ctx context.Context, sel flow.Selector) (*uiautomator2.Element, *core.ElementInfo, error) {
-	// Clickable first: for tap commands, prefer buttons over labels.
-	// General strategies as fallback when no clickable element matches.
-	combined, err := tapStrategies(sel)
+	if d.isBrowserMode() {
+		if err := webRefusal(sel); err != nil {
+			return nil, nil, err
+		}
+	}
+	strategies, err := tapStrategies(sel)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	// When text triggers regex detection, also add literal textMatches
-	// as fallback. Handles false positives like "alice@example.com (locked out)" where
-	// parentheses trigger regex detection but the text is actually literal.
-	if looksLikeRegex(sel.Text) {
-		escaped := escapeUIAutomatorString(sel.Text)
-		stateFilters := uiautomator2.StateFilters(sel)
-		pattern := `(?is).*\Q` + escaped + `\E.*`
-		combined = append(combined,
-			LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().textMatches("` + pattern + `")` + stateFilters,
-			},
-			LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().descriptionMatches("` + pattern + `")` + stateFilters,
-			},
-		)
-	}
-
-	var lastErr error
-	for {
-		select {
-		case <-ctx.Done():
-			if lastErr != nil {
-				return nil, nil, fmt.Errorf("%s: %w", ctx.Err(), lastErr)
-			}
-			return nil, nil, fmt.Errorf("element '%s' not found: %w", sel.Describe(), ctx.Err())
-		default:
-			// Keep WebView connection in sync (handles late-appearing WebViews)
-			d.ensureWebViewConnection()
-
-			// Try Rod/CDP first (one shot) — if WebView is connected
-			if d.webView != nil && d.webView.isConnected() {
-				cdpStart := time.Now()
-				webElem, err := d.webView.findWebOnce(sel)
-				cdpDur := time.Since(cdpStart)
-				if err == nil {
-					logger.Info("[CDP] found element via CDP: %s (%v)", sel.Describe(), cdpDur)
-					return nil, webAnswer(webElem), nil
-				}
-				logger.Debug("[CDP] findWebOnce miss: %s (%v)", sel.Describe(), cdpDur)
-			}
-
-			// Browser mode: skip native strategies — all content is web
-			if d.isBrowserMode() {
-				_, lastErr = d.findWeb(sel)
-				time.Sleep(100 * time.Millisecond)
-				continue
-			}
-
-			elem, info, err := d.tryFindElement(combined)
-			if err == nil {
-				return elem, info, nil
-			}
-			lastErr = err
-		}
-	}
-}
-
-// buildClickableOnlyStrategies builds UiAutomator strategies that only match clickable elements.
-func buildClickableOnlyStrategies(sel flow.Selector) ([]LocatorStrategy, error) {
-	var strategies []LocatorStrategy
-	stateFilters := uiautomator2.StateFilters(sel)
-
-	if sel.Text != "" {
-		escaped := escapeUIAutomatorString(sel.Text)
-		// Case-sensitive text/description/hint first, then case-insensitive fallback.
-		// hintContains is a DeviceLab-agent extension — matches EditText android:hint
-		// placeholder so "tapOn: 'Email'" finds an empty field by its hint text.
-		// (Tried exact-match-first à la Maestro but it broke too many flows
-		// where users expect substring matching for tab labels with counts.)
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().textContains("` + escaped + `").clickable(true)` + stateFilters,
-		})
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().descriptionContains("` + escaped + `").clickable(true)` + stateFilters,
-		})
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().hintContains("` + escaped + `").clickable(true)` + stateFilters,
-		})
-		ciPattern := `(?is).*\Q` + escaped + `\E.*`
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().textMatches("` + ciPattern + `").clickable(true)` + stateFilters,
-		})
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().descriptionMatches("` + ciPattern + `").clickable(true)` + stateFilters,
-		})
-		strategies = append(strategies, LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().hintMatches("` + ciPattern + `").clickable(true)` + stateFilters,
-		})
-		// Fall back to regex match (case-insensitive) for partial/pattern matches.
-		// looksLikeRegex(text) was true → text IS a regex. Pass it through
-		// unmodified (only escape Java-string quotes); do NOT escape regex
-		// metachars, or `.*For You.*` becomes `\.\*For You\.\*` which matches
-		// the literal string ".*For You.*" instead of "anything around For You".
-		if looksLikeRegex(sel.Text) {
-			regexEscaped := escapeUIAutomatorString(sel.Text)
-			pattern := "(?is)" + regexEscaped
-			strategies = append(strategies, LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().textMatches("` + pattern + `").clickable(true)` + stateFilters,
-			})
-			strategies = append(strategies, LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().descriptionMatches("` + pattern + `").clickable(true)` + stateFilters,
-			})
-		}
-	}
-
-	if len(strategies) == 0 {
-		return nil, fmt.Errorf("no text selector specified")
-	}
-
-	return strategies, nil
+	return d.finder().Poll(ctx, sel, strategies, false, false)
 }
 
 // findElementWithOptions is the internal implementation with clickable preference option.
@@ -1000,110 +882,54 @@ func (d *Driver) findElementWithOptions(sel flow.Selector, optional bool, stepTi
 	ctx, cancel := context.WithTimeout(d.parentContext(), timeout)
 	defer cancel()
 
-	return d.findElementWithContext(ctx, sel, preferClickable, fastMode)
+	return d.finder().Find(ctx, sel, preferClickable, fastMode)
 }
 
-// findElementWithContext finds an element using context for deadline management.
-func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector, preferClickable bool, fastMode bool) (*uiautomator2.Element, *core.ElementInfo, error) {
-	native := nativeReads(sel)
-	// Browser mode and a selector the native finders cannot read leave the web finder alone.
-	if d.isBrowserMode() || !native {
-		if err := webRefusal(sel); err != nil {
-			return nil, nil, err
-		}
+// dialect is the DeviceLab agent's: it matches an EditText's hint, and tries
+// text that looks like a regex literally first.
+var dialect = uiautomator2.Dialect{Hints: true, LiteralRegexText: true}
+
+// finder finds elements through the agent and the web view; an id that
+// looks like a regex resolves from the page source, as the agent is slow to
+// report one absent.
+func (d *Driver) finder() uiautomator2.Finder {
+	return uiautomator2.Finder{
+		Dialect:             dialect,
+		Client:              d.client,
+		PageSource:          d.findElementByPageSourceOnce,
+		Web:                 web{d},
+		RegexIDByPageSource: true,
 	}
+}
 
-	// Page source paths are native-only — skip in browser mode
-	if !d.isBrowserMode() {
-		// Handle relative selectors via page source (position calculation required)
-		if sel.HasRelativeSelector() {
-			return d.findElementByPageSourceWithContext(ctx, sel)
-		}
+// web is the driver's web view as the native finder's uiautomator2.WebFinder.
+type web struct{ d *Driver }
 
-		// Handle size selectors via page source (bounds calculation required)
-		if sel.Width > 0 || sel.Height > 0 {
-			return d.findElementByPageSourceWithContext(ctx, sel)
-		}
+func (w web) Sync()                              { w.d.ensureWebViewConnection() }
+func (w web) BrowserMode() bool                  { return w.d.isBrowserMode() }
+func (w web) NativeReads(sel flow.Selector) bool { return nativeReads(sel) }
+func (w web) Refusal(sel flow.Selector) error    { return webRefusal(sel) }
 
-		// Handle index selectors via page source (need all matches to pick Nth)
-		if sel.HasNonZeroIndex() {
-			return d.findElementByPageSourceWithContext(ctx, sel)
-		}
-
-		// Handle regex ID selectors via page source (UiAutomator calls are slow when element absent)
-		if sel.ID != "" && looksLikeRegex(sel.ID) {
-			return d.findElementByPageSourceWithContext(ctx, sel)
-		}
+func (w web) Peek(sel flow.Selector) *core.ElementInfo {
+	if w.d.webView == nil || !w.d.webView.isConnected() {
+		return nil
 	}
-
-	// Build strategies for UiAutomator
-	var strategies []LocatorStrategy
-	if native {
-		var err error
-		if preferClickable {
-			strategies, err = buildSelectorsForTap(sel, 0)
-		} else {
-			strategies, err = buildSelectors(sel, 0)
-		}
-		if err != nil {
-			return nil, nil, err
-		}
+	start := time.Now()
+	elem, err := w.d.webView.findWebOnce(sel)
+	if err != nil {
+		logger.Debug("[CDP] findWebOnce miss: %s (%v): %v", sel.Describe(), time.Since(start), err)
+		return nil
 	}
+	logger.Info("[CDP] found element via CDP: %s (%v)", sel.Describe(), time.Since(start))
+	return webAnswer(elem)
+}
 
-	// Single polling loop with context deadline
-	var lastErr error
-	for {
-		select {
-		case <-ctx.Done():
-			// UiAutomator strategies exhausted - try page source ONCE as final fallback
-			if !d.isBrowserMode() && native && sel.Text != "" {
-				_, info, err := d.findElementByPageSourceOnce(sel)
-				if err == nil {
-					return nil, info, nil
-				}
-			}
-			if lastErr != nil {
-				return nil, nil, fmt.Errorf("%s: %w", ctx.Err(), lastErr)
-			}
-			return nil, nil, fmt.Errorf("element '%s' not found: %w", sel.Describe(), ctx.Err())
-		default:
-			// Keep WebView connection in sync (handles late-appearing WebViews)
-			d.ensureWebViewConnection()
-
-			// Try Rod/CDP first (one shot, ~20ms) — if WebView is connected
-			if d.webView != nil && d.webView.isConnected() {
-				cdpStart := time.Now()
-				webElem, err := d.webView.findWebOnce(sel)
-				cdpDur := time.Since(cdpStart)
-				if err == nil {
-					logger.Info("[CDP] found element via CDP: %s (%v)", sel.Describe(), cdpDur)
-					return nil, webAnswer(webElem), nil
-				}
-				logger.Debug("[CDP] findWebOnce miss: %s (%v)", sel.Describe(), cdpDur)
-			}
-
-			// Browser mode and web-only selectors skip native strategies.
-			if d.isBrowserMode() || !native {
-				_, lastErr = d.findWeb(sel)
-				time.Sleep(100 * time.Millisecond)
-				continue
-			}
-
-			// Try native UiAutomator strategies
-			var elem *uiautomator2.Element
-			var info *core.ElementInfo
-			var err error
-			if fastMode {
-				elem, info, err = d.tryFindElementFast(strategies)
-			} else {
-				elem, info, err = d.tryFindElement(strategies)
-			}
-			if err == nil {
-				return elem, info, nil
-			}
-			lastErr = err
-		}
+func (w web) Find(sel flow.Selector) (*core.ElementInfo, error) {
+	elem, err := w.d.findWeb(sel)
+	if err != nil {
+		return nil, err
 	}
+	return webAnswer(elem), nil
 }
 
 // calculateTimeout returns the appropriate timeout duration based on optional flag and step timeout.
@@ -1123,137 +949,6 @@ func (d *Driver) calculateTimeout(optional bool, stepTimeoutMs int) time.Duratio
 		}
 	}
 	return time.Duration(timeoutMs) * time.Millisecond
-}
-
-// findElementOnce finds an element with a single attempt (no polling).
-func (d *Driver) findElementOnce(sel flow.Selector) (*uiautomator2.Element, *core.ElementInfo, error) {
-	// Keep WebView connection in sync
-	d.ensureWebViewConnection()
-
-	// Browser mode and web-only selectors read the web finder alone.
-	if d.isBrowserMode() || !nativeReads(sel) {
-		webElem, err := d.findWeb(sel)
-		if err != nil {
-			return nil, nil, err
-		}
-		return nil, webAnswer(webElem), nil
-	}
-
-	// Try Rod/CDP first (one shot) — if WebView is connected and not a special selector type
-	if d.webView != nil && d.webView.isConnected() && !sel.HasRelativeSelector() {
-		webElem, err := d.webView.findWebOnce(sel)
-		if err == nil {
-			logger.Info("[CDP] found element via CDP: %s", sel.Describe())
-			return nil, webAnswer(webElem), nil
-		}
-		logger.Debug("[CDP] findWebOnce miss in findElementOnce: %s — %v", sel.Describe(), err)
-	}
-
-	// Handle relative selectors with single page source fetch
-	if sel.HasRelativeSelector() {
-		return d.findElementByPageSourceOnce(sel)
-	}
-
-	// Handle size selectors with single page source fetch
-	if sel.Width > 0 || sel.Height > 0 {
-		return d.findElementByPageSourceOnce(sel)
-	}
-
-	// Handle index selectors with single page source fetch
-	if sel.HasNonZeroIndex() {
-		return d.findElementByPageSourceOnce(sel)
-	}
-
-	// Handle regex ID selectors with page source
-	if sel.ID != "" && looksLikeRegex(sel.ID) {
-		return d.findElementByPageSourceOnce(sel)
-	}
-
-	strategies, err := buildSelectors(sel, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// Single attempt with UiAutomator
-	elem, info, err := d.tryFindElement(strategies)
-	if err == nil {
-		return elem, info, nil
-	}
-
-	// For text-based selectors, try page source as fallback; a no-match stands only if it too finds none.
-	if sel.Text != "" {
-		_, info, psErr := d.findElementByPageSourceOnce(sel)
-		if psErr == nil {
-			return nil, info, nil
-		}
-		if !errors.Is(psErr, flow.ErrNoMatch) {
-			return nil, nil, psErr
-		}
-	}
-
-	return nil, nil, err
-}
-
-// tryFindElementFast attempts to find element using given strategies (single attempt).
-// Returns minimal info - just element ID and visible=true. No extra HTTP calls.
-//
-// We tried batching all strategies into UI.findFirstOf (~6× faster per call)
-// but it regressed transient-element detection. The reason: 6 sequential
-// per-strategy RPCs produce 6 fresh tree snapshots spread across ~900ms,
-// which is what gives RN's brief mid-animation states multiple chances to
-// be caught. The batched call (even with implicit-wait polling) produces
-// fewer snapshot moments per call. The wire infrastructure (FindFirstOf)
-// is left in place for future re-enabling when polling parity is sorted.
-func (d *Driver) tryFindElementFast(strategies []LocatorStrategy) (*uiautomator2.Element, *core.ElementInfo, error) {
-	var lastErr error
-	for _, s := range strategies {
-		elem, err := d.client.FindElement(s.Strategy, s.Value)
-		if err != nil {
-			// Only a no-match from every strategy is a no-match.
-			if !errors.Is(err, flow.ErrNoMatch) {
-				return nil, nil, err
-			}
-			lastErr = err
-			continue
-		}
-
-		info := &core.ElementInfo{
-			ID:      elem.ID(),
-			Visible: true,
-			Enabled: true,
-		}
-		return elem, info, nil
-	}
-
-	if lastErr != nil {
-		return nil, nil, lastErr
-	}
-	return nil, nil, fmt.Errorf("no locator strategies to try")
-}
-
-// tryFindElement attempts to find element using given strategies (single attempt).
-// Returns full element info including text and bounds (3 HTTP calls total).
-func (d *Driver) tryFindElement(strategies []LocatorStrategy) (*uiautomator2.Element, *core.ElementInfo, error) {
-	elem, info, err := d.tryFindElementFast(strategies)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// Fetch additional details (2 more HTTP calls)
-	if text, err := elem.Text(); err == nil {
-		info.Text = text
-	}
-
-	if rect, err := elem.Rect(); err == nil {
-		info.Bounds = core.Bounds{
-			X:      rect.X,
-			Y:      rect.Y,
-			Width:  rect.Width,
-			Height: rect.Height,
-		}
-	}
-
-	return elem, info, nil
 }
 
 // ============================================================================
@@ -1284,154 +979,12 @@ func (d *Driver) findElementByPageSourceOnce(sel flow.Selector) (*uiautomator2.E
 	}, nil
 }
 
-// findElementByPageSourceWithContext finds an element using page source with context-based timeout.
-func (d *Driver) findElementByPageSourceWithContext(ctx context.Context, sel flow.Selector) (*uiautomator2.Element, *core.ElementInfo, error) {
-	var lastErr error
-
-	for {
-		select {
-		case <-ctx.Done():
-			if lastErr != nil {
-				return nil, nil, fmt.Errorf("%s: %w", ctx.Err(), lastErr)
-			}
-			return nil, nil, fmt.Errorf("element '%s' not found: %w", sel.Describe(), ctx.Err())
-		default:
-			_, info, err := d.findElementByPageSourceOnce(sel)
-			if err == nil {
-				return nil, info, nil
-			}
-			lastErr = err
-		}
-	}
-}
-
-// LocatorStrategy represents a single locator strategy with its value.
-type LocatorStrategy struct {
-	Strategy string
-	Value    string
-}
-
 // Element finding timeouts (milliseconds).
 const (
 	DefaultFindTimeout  = 12000 // 12 seconds for required elements
 	OptionalFindTimeout = 7000  // 7 seconds for optional elements
 	QuickFindTimeout    = 1000  // 1 second for quick checks
 )
-
-// buildSelectors converts a Maestro Selector to UIAutomator2 locator strategies.
-func buildSelectors(sel flow.Selector, timeoutMs int) ([]LocatorStrategy, error) {
-	return buildSelectorsWithOptions(sel, timeoutMs, false)
-}
-
-// buildSelectorsForTap builds selectors that prioritize clickable elements.
-func buildSelectorsForTap(sel flow.Selector, timeoutMs int) ([]LocatorStrategy, error) {
-	return buildSelectorsWithOptions(sel, timeoutMs, true)
-}
-
-// buildSelectorsWithOptions builds UiSelectors, tried in order, that each AND
-// every id, text and css the selector sets; for a tap each one's clickable
-// variant comes first.
-func buildSelectorsWithOptions(sel flow.Selector, timeoutMs int, preferClickable bool) ([]LocatorStrategy, error) {
-	// Each field offers groups of alternative clauses, tried group by group.
-	var fields [][][]string
-	if sel.ID != "" {
-		escaped := escapeUIAutomatorString(sel.ID)
-		// Exact id first: a substring match can scroll to an unrelated element.
-		fields = append(fields, [][]string{
-			{`resourceId("` + escaped + `")`},
-			{`resourceIdMatches(".*` + escaped + `.*")`},
-		})
-	}
-	if sel.Text != "" {
-		// Case-sensitive, then case-insensitive, then the text as a regex;
-		// hint* is a DeviceLab-agent extension matching an EditText's hint.
-		escaped := escapeUIAutomatorString(sel.Text)
-		ciPattern := `(?is).*\Q` + escaped + `\E.*`
-		groups := [][]string{
-			{`textContains("` + escaped + `")`, `descriptionContains("` + escaped + `")`, `hintContains("` + escaped + `")`},
-			{`textMatches("` + ciPattern + `")`, `descriptionMatches("` + ciPattern + `")`, `hintMatches("` + ciPattern + `")`},
-		}
-		if looksLikeRegex(sel.Text) {
-			pattern := "(?is)" + escaped
-			groups = append(groups, []string{`textMatches("` + pattern + `")`, `descriptionMatches("` + pattern + `")`})
-		}
-		fields = append(fields, groups)
-	}
-	if sel.CSS != "" {
-		fields = append(fields, [][]string{{`className("` + escapeUIAutomatorString(sel.CSS) + `")`}})
-	}
-	if len(fields) == 0 {
-		return nil, fmt.Errorf("no selector specified")
-	}
-
-	var strategies []LocatorStrategy
-	for _, value := range uiautomator2.UiSelectors(fields, sel, preferClickable) {
-		strategies = append(strategies, LocatorStrategy{Strategy: uiautomator2.StrategyUIAutomator, Value: value})
-	}
-	return strategies, nil
-}
-
-// looksLikeRegex checks if text contains regex metacharacters.
-func looksLikeRegex(text string) bool {
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-		if i > 0 && text[i-1] == '\\' {
-			continue
-		}
-		switch c {
-		case '.':
-			if i+1 < len(text) {
-				next := text[i+1]
-				if next == '*' || next == '+' || next == '?' {
-					return true
-				}
-			}
-		case '*', '+', '?', '[', ']', '{', '}', '|', '(', ')':
-			return true
-		case '^':
-			if i == 0 {
-				return true
-			}
-		case '$':
-			if i == len(text)-1 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// escapeUIAutomatorString escapes only the double quotes for UiAutomator string.
-func escapeUIAutomatorString(s string) string {
-	return strings.ReplaceAll(s, `"`, `\"`)
-}
-
-// escapeUIAutomator escapes special characters for UiAutomator selector strings.
-func escapeUIAutomator(s string) string {
-	var result strings.Builder
-	result.Grow(len(s) * 2)
-
-	for _, c := range s {
-		switch c {
-		case '"':
-			result.WriteString(`\"`)
-		case '\\':
-			result.WriteString(`\\`)
-		case '\n':
-			result.WriteString(`\n`)
-		case '\r':
-			result.WriteString(`\r`)
-		case '\t':
-			result.WriteString(`\t`)
-		case '$', '^', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|':
-			result.WriteRune('\\')
-			result.WriteRune(c)
-		default:
-			result.WriteRune(c)
-		}
-	}
-	return result.String()
-}
 
 // successResult creates a success result.
 func successResult(msg string, elem *core.ElementInfo) *core.CommandResult {

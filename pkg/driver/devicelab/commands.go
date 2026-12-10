@@ -386,7 +386,7 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 
 	for {
 		// Only a no-match is absence; any other error keeps polling and fails at the deadline.
-		_, _, err := d.findElementOnce(step.Selector)
+		_, _, err := d.finder().FindOnce(step.Selector)
 		if errors.Is(err, flow.ErrNoMatch) {
 			return successResult("Element is not visible", nil)
 		}
@@ -1845,13 +1845,13 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 			)
 		default:
 			if waitingForVisible {
-				_, info, err := d.findElementOnce(*step.Visible)
+				_, info, err := d.finder().FindOnce(*step.Visible)
 				if err == nil && info != nil {
 					return successResult("Element is now visible", info)
 				}
 			} else {
 				// Only a no-match is absence; any other error keeps polling.
-				_, _, err := d.findElementOnce(*step.NotVisible)
+				_, _, err := d.finder().FindOnce(*step.NotVisible)
 				if errors.Is(err, flow.ErrNoMatch) {
 					return successResult("Element is no longer visible", nil)
 				}

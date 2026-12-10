@@ -63,11 +63,11 @@ func TestAFindRefusesWhatItsOneFinderCannotReadWhole(t *testing.T) {
 	}
 	for _, c := range cases {
 		d := &Driver{knownCDPType: c.mode}
-		_, _, onceErr := d.findElementOnce(c.sel)
+		_, _, onceErr := d.finder().FindOnce(c.sel)
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		_, _, ctxErr := d.findElementWithContext(ctx, c.sel, false, false)
+		_, _, ctxErr := d.finder().Find(ctx, c.sel, false, false)
 		cancel()
-		for name, err := range map[string]error{"findElementOnce": onceErr, "findElementWithContext": ctxErr} {
+		for name, err := range map[string]error{"FindOnce": onceErr, "Find": ctxErr} {
 			gotRefused := err != nil && strings.Contains(err.Error(), "one field per selector")
 			if gotRefused != c.refused {
 				t.Errorf("%s: %s = %v, want refused=%v", c.name, name, err, c.refused)
@@ -81,8 +81,8 @@ func TestAFindRefusesWhatItsOneFinderCannotReadWhole(t *testing.T) {
 
 // With no CDP socket there is no web content, so a lone web field matches nothing.
 func TestALoneWebFieldMatchesNothingWithoutWebContent(t *testing.T) {
-	if _, _, err := (&Driver{}).findElementOnce(flow.Selector{TestID: "t"}); !errors.Is(err, flow.ErrNoMatch) {
-		t.Errorf("findElementOnce = %v, want ErrNoMatch", err)
+	if _, _, err := (&Driver{}).finder().FindOnce(flow.Selector{TestID: "t"}); !errors.Is(err, flow.ErrNoMatch) {
+		t.Errorf("FindOnce = %v, want ErrNoMatch", err)
 	}
 	d := &Driver{knownCDPType: "webview"}
 	d.webView = newWebViewManager(nil)
@@ -153,47 +153,6 @@ func TestWebFinderRefusesASelectorItCannotReadWhole(t *testing.T) {
 	} {
 		if _, err := (&webViewManager{}).findWebOnce(sel); err == nil || !strings.Contains(err.Error(), "one field per selector") {
 			t.Errorf("%s: findWebOnce = %v, want a refusal", sel.Describe(), err)
-		}
-	}
-}
-
-// Every UiSelector built for a selector carries a clause for each of its id,
-// text and css, so none of them matches an element that satisfies only one.
-func TestEveryUiSelectorANDsIdTextAndCSS(t *testing.T) {
-	cases := []struct {
-		sel   flow.Selector
-		marks []string // a clause each strategy must contain, per field
-		count int      // strategies without the clickable variants
-	}{
-		{flow.Selector{ID: "row"}, []string{"row"}, 2},
-		{flow.Selector{Text: "Save"}, []string{"Save"}, 6},
-		{flow.Selector{CSS: "Btn"}, []string{`className("Btn")`}, 1},
-		{flow.Selector{ID: "row", Text: "Save"}, []string{"row", "Save"}, 12},
-		{flow.Selector{ID: "row", CSS: "Btn"}, []string{"row", `className("Btn")`}, 2},
-		{flow.Selector{Text: "Sa.*ve", CSS: "Btn"}, []string{"Sa.*ve", `className("Btn")`}, 8},
-		{flow.Selector{ID: "row", Text: "Sa.*ve"}, []string{"row", "Sa.*ve"}, 16},
-		{flow.Selector{ID: "row", Text: "Save", CSS: "Btn"}, []string{"row", "Save", `className("Btn")`}, 12},
-	}
-	for _, c := range cases {
-		for _, tap := range []bool{false, true} {
-			strategies, err := buildSelectorsWithOptions(c.sel, 0, tap)
-			if err != nil {
-				t.Fatalf("%s: %v", c.sel.Describe(), err)
-			}
-			want := c.count
-			if tap {
-				want *= 2
-			}
-			if len(strategies) != want {
-				t.Errorf("%s tap=%v: %d strategies, want %d", c.sel.Describe(), tap, len(strategies), want)
-			}
-			for _, s := range strategies {
-				for _, mark := range c.marks {
-					if !strings.Contains(s.Value, mark) {
-						t.Errorf("%s tap=%v: %q lacks %q", c.sel.Describe(), tap, s.Value, mark)
-					}
-				}
-			}
 		}
 	}
 }
@@ -359,5 +318,19 @@ func TestNotVisiblePassesOnlyOnNoMatch(t *testing.T) {
 				t.Errorf("%s: %s success = %v, want %v (%v)", c.name, name, result.Success, c.pass, result.Error)
 			}
 		}
+	}
+}
+
+// In browser mode a tap refuses at once a selector the web finder cannot
+// read whole, as every other find does.
+func TestABrowserTapRefusesWhatTheWebFinderCannotReadWhole(t *testing.T) {
+	yes := true
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	d := &Driver{knownCDPType: "browser"}
+	start := time.Now()
+	_, _, err := d.findElementDirectWithContext(ctx, flow.Selector{Text: "Save", Enabled: &yes})
+	if err == nil || !strings.Contains(err.Error(), "one field per selector") || time.Since(start) > time.Second {
+		t.Errorf("findElementDirectWithContext = %v after %v, want the refusal at once", err, time.Since(start))
 	}
 }

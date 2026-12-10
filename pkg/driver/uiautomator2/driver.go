@@ -3,7 +3,6 @@ package uiautomator2
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -342,7 +341,7 @@ func (d *Driver) findElementForTapWithContext(ctx context.Context, sel flow.Sele
 	}
 
 	// Build text-exists strategies (without clickable filter)
-	textExistsStrategies, err := buildSelectors(sel, 0)
+	textExistsStrategies, err := d.finder().Strategies(sel, uiautomator2.AnyElement)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -351,19 +350,16 @@ func (d *Driver) findElementForTapWithContext(ctx context.Context, sel flow.Sele
 	for {
 		select {
 		case <-ctx.Done():
-			if lastErr != nil {
-				return nil, nil, fmt.Errorf("%s: %w", ctx.Err(), lastErr)
-			}
-			return nil, nil, fmt.Errorf("element '%s' not found: %w", sel.Describe(), ctx.Err())
+			return nil, nil, uiautomator2.DeadlineErr(ctx, sel, lastErr)
 		default:
 			// Step 1: Try clickable strategies first (fast path)
-			elem, info, err := d.tryFindElement(clickableStrategies)
+			elem, info, err := d.finder().TryFind(clickableStrategies)
 			if err == nil {
 				return elem, info, nil
 			}
 
 			// Step 2: Check if text exists at all (via UiAutomator)
-			_, _, existsErr := d.tryFindElementFast(textExistsStrategies)
+			_, _, existsErr := d.finder().TryFindFast(textExistsStrategies)
 			if existsErr != nil {
 				// Text not found via UiAutomator - try page source as fallback
 				// (handles hint text, content-desc, etc. that UiAutomator misses)
@@ -387,28 +383,28 @@ func (d *Driver) findElementForTapWithContext(ctx context.Context, sel flow.Sele
 }
 
 // buildClickableOnlyStrategies builds UiAutomator strategies that only match clickable elements.
-func buildClickableOnlyStrategies(sel flow.Selector) ([]LocatorStrategy, error) {
-	var strategies []LocatorStrategy
+func buildClickableOnlyStrategies(sel flow.Selector) ([]uiautomator2.LocatorStrategy, error) {
+	var strategies []uiautomator2.LocatorStrategy
 	stateFilters := uiautomator2.StateFilters(sel)
 
 	if sel.Text != "" {
-		if looksLikeRegex(sel.Text) {
-			pattern := "(?is)" + escapeUIAutomatorString(sel.Text)
-			strategies = append(strategies, LocatorStrategy{
+		if uiautomator2.LooksLikeRegex(sel.Text) {
+			pattern := "(?is)" + uiautomator2.EscapeQuotes(sel.Text)
+			strategies = append(strategies, uiautomator2.LocatorStrategy{
 				Strategy: uiautomator2.StrategyUIAutomator,
 				Value:    `new UiSelector().textMatches("` + pattern + `").clickable(true)` + stateFilters,
 			})
-			strategies = append(strategies, LocatorStrategy{
+			strategies = append(strategies, uiautomator2.LocatorStrategy{
 				Strategy: uiautomator2.StrategyUIAutomator,
 				Value:    `new UiSelector().descriptionMatches("` + pattern + `").clickable(true)` + stateFilters,
 			})
 		} else {
-			escaped := escapeUIAutomatorString(sel.Text)
-			strategies = append(strategies, LocatorStrategy{
+			escaped := uiautomator2.EscapeQuotes(sel.Text)
+			strategies = append(strategies, uiautomator2.LocatorStrategy{
 				Strategy: uiautomator2.StrategyUIAutomator,
 				Value:    `new UiSelector().textContains("` + escaped + `").clickable(true)` + stateFilters,
 			})
-			strategies = append(strategies, LocatorStrategy{
+			strategies = append(strategies, uiautomator2.LocatorStrategy{
 				Strategy: uiautomator2.StrategyUIAutomator,
 				Value:    `new UiSelector().descriptionContains("` + escaped + `").clickable(true)` + stateFilters,
 			})
@@ -429,73 +425,12 @@ func (d *Driver) findElementWithOptions(sel flow.Selector, optional bool, stepTi
 	ctx, cancel := context.WithTimeout(d.parentContext(), timeout)
 	defer cancel()
 
-	return d.findElementWithContext(ctx, sel, preferClickable, fastMode)
+	return d.finder().Find(ctx, sel, preferClickable, fastMode)
 }
 
-// findElementWithContext finds an element using context for deadline management.
-// Single polling loop - context controls the timeout.
-// Set fastMode=true for visibility checks (1 HTTP call), false for full info (3 HTTP calls).
-func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector, preferClickable bool, fastMode bool) (*uiautomator2.Element, *core.ElementInfo, error) {
-	// Handle relative selectors via page source (position calculation required)
-	if sel.HasRelativeSelector() {
-		return d.findElementByPageSourceWithContext(ctx, sel)
-	}
-
-	// Handle size selectors via page source (bounds calculation required)
-	if sel.Width > 0 || sel.Height > 0 {
-		return d.findElementByPageSourceWithContext(ctx, sel)
-	}
-
-	// Handle index selectors via page source (need all matches to pick Nth)
-	if sel.HasNonZeroIndex() {
-		return d.findElementByPageSourceWithContext(ctx, sel)
-	}
-
-	// Build strategies for UiAutomator
-	var strategies []LocatorStrategy
-	var err error
-	if preferClickable {
-		strategies, err = buildSelectorsForTap(sel, 0)
-	} else {
-		strategies, err = buildSelectors(sel, 0)
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// Single polling loop with context deadline
-	var lastErr error
-	for {
-		select {
-		case <-ctx.Done():
-			// UiAutomator strategies exhausted - try page source ONCE as final fallback
-			if sel.Text != "" {
-				_, info, err := d.findElementByPageSourceOnce(sel)
-				if err == nil {
-					return nil, info, nil
-				}
-			}
-			if lastErr != nil {
-				return nil, nil, fmt.Errorf("%s: %w", ctx.Err(), lastErr)
-			}
-			return nil, nil, fmt.Errorf("element '%s' not found: %w", sel.Describe(), ctx.Err())
-		default:
-			// Try UiAutomator strategies
-			var elem *uiautomator2.Element
-			var info *core.ElementInfo
-			var err error
-			if fastMode {
-				elem, info, err = d.tryFindElementFast(strategies)
-			} else {
-				elem, info, err = d.tryFindElement(strategies)
-			}
-			if err == nil {
-				return elem, info, nil
-			}
-			lastErr = err
-			// HTTP round-trip (~100ms) is natural rate limit, no sleep needed
-		}
-	}
+// finder finds elements through a stock UiAutomator2 server.
+func (d *Driver) finder() uiautomator2.Finder {
+	return uiautomator2.Finder{Client: d.client, PageSource: d.findElementByPageSourceOnce}
 }
 
 // calculateTimeout returns the appropriate timeout duration based on optional flag and step timeout.
@@ -515,107 +450,6 @@ func (d *Driver) calculateTimeout(optional bool, stepTimeoutMs int) time.Duratio
 		}
 	}
 	return time.Duration(timeoutMs) * time.Millisecond
-}
-
-// findElementOnce finds an element with a single attempt (no polling).
-// Used by waitUntil which has its own polling loop with context.
-func (d *Driver) findElementOnce(sel flow.Selector) (*uiautomator2.Element, *core.ElementInfo, error) {
-	// Handle relative selectors with single page source fetch
-	if sel.HasRelativeSelector() {
-		return d.findElementByPageSourceOnce(sel)
-	}
-
-	// Handle size selectors with single page source fetch
-	if sel.Width > 0 || sel.Height > 0 {
-		return d.findElementByPageSourceOnce(sel)
-	}
-
-	// Handle index selectors with single page source fetch (need all matches to pick Nth)
-	if sel.HasNonZeroIndex() {
-		return d.findElementByPageSourceOnce(sel)
-	}
-
-	strategies, err := buildSelectors(sel, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// Single attempt with UiAutomator
-	elem, info, err := d.tryFindElement(strategies)
-	if err == nil {
-		return elem, info, nil
-	}
-
-	// For text-based selectors, try page source as fallback; a no-match stands only if it too finds none.
-	if sel.Text != "" {
-		_, info, psErr := d.findElementByPageSourceOnce(sel)
-		if psErr == nil {
-			return nil, info, nil
-		}
-		if !errors.Is(psErr, flow.ErrNoMatch) {
-			return nil, nil, psErr
-		}
-	}
-
-	return nil, nil, err
-}
-
-// tryFindElementFast attempts to find element using given strategies (single attempt).
-// Returns minimal info - just element ID and visible=true. No extra HTTP calls.
-// Use this for visibility checks where we only need to know element exists.
-func (d *Driver) tryFindElementFast(strategies []LocatorStrategy) (*uiautomator2.Element, *core.ElementInfo, error) {
-	var lastErr error
-	for _, s := range strategies {
-		elem, err := d.client.FindElement(s.Strategy, s.Value)
-		if err != nil {
-			// Only a no-match from every strategy is a no-match.
-			if !errors.Is(err, flow.ErrNoMatch) {
-				return nil, nil, err
-			}
-			lastErr = err
-			continue
-		}
-
-		// Found element - return minimal info (no extra HTTP calls)
-		// UIAutomator2 by default only returns visible elements
-		info := &core.ElementInfo{
-			ID:      elem.ID(),
-			Visible: true,
-			Enabled: true,
-		}
-		return elem, info, nil
-	}
-
-	if lastErr != nil {
-		return nil, nil, lastErr
-	}
-	return nil, nil, fmt.Errorf("no locator strategies to try")
-}
-
-// tryFindElement attempts to find element using given strategies (single attempt).
-// Returns full element info including text and bounds (3 HTTP calls total).
-// Use tryFindElementFast for visibility checks where details aren't needed.
-func (d *Driver) tryFindElement(strategies []LocatorStrategy) (*uiautomator2.Element, *core.ElementInfo, error) {
-	elem, info, err := d.tryFindElementFast(strategies)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// Fetch additional details (2 more HTTP calls)
-	if text, err := elem.Text(); err == nil {
-		info.Text = text
-	}
-
-	if rect, err := elem.Rect(); err == nil {
-		info.Bounds = core.Bounds{
-			X:      rect.X,
-			Y:      rect.Y,
-			Width:  rect.Width,
-			Height: rect.Height,
-		}
-	}
-
-	return elem, info, nil
 }
 
 // findElementByPageSourceOnce resolves sel, relative or not, in one page source fetch.
@@ -653,34 +487,6 @@ func tapInfo(selected *ParsedElement) *core.ElementInfo {
 	}
 }
 
-// findElementByPageSourceWithContext finds an element using page source with context-based timeout.
-func (d *Driver) findElementByPageSourceWithContext(ctx context.Context, sel flow.Selector) (*uiautomator2.Element, *core.ElementInfo, error) {
-	var lastErr error
-
-	for {
-		select {
-		case <-ctx.Done():
-			if lastErr != nil {
-				return nil, nil, fmt.Errorf("%s: %w", ctx.Err(), lastErr)
-			}
-			return nil, nil, fmt.Errorf("element '%s' not found: %w", sel.Describe(), ctx.Err())
-		default:
-			_, info, err := d.findElementByPageSourceOnce(sel)
-			if err == nil {
-				return nil, info, nil
-			}
-			lastErr = err
-			// HTTP round-trip is natural rate limit, no sleep needed
-		}
-	}
-}
-
-// LocatorStrategy represents a single locator strategy with its value.
-type LocatorStrategy struct {
-	Strategy string
-	Value    string
-}
-
 // Element finding timeouts (milliseconds).
 // Matches Maestro's defaults for compatibility.
 const (
@@ -688,135 +494,6 @@ const (
 	OptionalFindTimeout = 7000  // 7 seconds for optional elements
 	QuickFindTimeout    = 1000  // 1 second for quick checks (assertNotVisible, waitUntil)
 )
-
-// buildSelectors converts a Maestro Selector to UIAutomator2 locator strategies.
-// Returns multiple strategies to try in order (first match wins).
-// Mimics Maestro's case-insensitive contains matching behavior.
-// Note: Relative selectors go to the page source (flow.Resolve).
-// Note: Timeout/waiting is handled via polling in findElement, not in selectors.
-func buildSelectors(sel flow.Selector, timeoutMs int) ([]LocatorStrategy, error) {
-	return buildSelectorsWithOptions(sel, timeoutMs, false)
-}
-
-// buildSelectorsForTap builds selectors that prioritize clickable elements.
-// Used for tap commands where we want to prefer buttons over labels.
-func buildSelectorsForTap(sel flow.Selector, timeoutMs int) ([]LocatorStrategy, error) {
-	return buildSelectorsWithOptions(sel, timeoutMs, true)
-}
-
-// buildSelectorsWithOptions builds UiSelectors, tried in order, that each AND
-// every id, text and css the selector sets; for a tap each one's clickable
-// variant comes first.
-func buildSelectorsWithOptions(sel flow.Selector, timeoutMs int, preferClickable bool) ([]LocatorStrategy, error) {
-	// Each field offers groups of alternative clauses, tried group by group.
-	var fields [][][]string
-	if sel.ID != "" {
-		escaped := escapeUIAutomatorString(sel.ID)
-		// Exact id first: a substring match can scroll to an unrelated element.
-		fields = append(fields, [][]string{
-			{`resourceId("` + escaped + `")`},
-			{`resourceIdMatches(".*` + escaped + `.*")`},
-		})
-	}
-	if sel.Text != "" {
-		if looksLikeRegex(sel.Text) {
-			pattern := "(?is)" + escapeUIAutomatorString(sel.Text)
-			fields = append(fields, [][]string{{`textMatches("` + pattern + `")`, `descriptionMatches("` + pattern + `")`}})
-		} else {
-			// Case-sensitive first, then case-insensitive for textAllCaps labels ("CANCEL" for "Cancel").
-			escaped := escapeUIAutomatorString(sel.Text)
-			ciPattern := `(?is).*\Q` + escaped + `\E.*`
-			fields = append(fields, [][]string{
-				{`textContains("` + escaped + `")`, `descriptionContains("` + escaped + `")`},
-				{`textMatches("` + ciPattern + `")`, `descriptionMatches("` + ciPattern + `")`},
-			})
-		}
-	}
-	if sel.CSS != "" {
-		fields = append(fields, [][]string{{`className("` + escapeUIAutomatorString(sel.CSS) + `")`}})
-	}
-	if len(fields) == 0 {
-		return nil, fmt.Errorf("no selector specified")
-	}
-
-	var strategies []LocatorStrategy
-	for _, value := range uiautomator2.UiSelectors(fields, sel, preferClickable) {
-		strategies = append(strategies, LocatorStrategy{Strategy: uiautomator2.StrategyUIAutomator, Value: value})
-	}
-	return strategies, nil
-}
-
-// looksLikeRegex checks if text contains regex metacharacters that suggest it's a pattern.
-// Common patterns: .+, .*, [a-z], ^, $, etc.
-// A standalone period (like in "mastodon.social") is NOT treated as regex.
-func looksLikeRegex(text string) bool {
-	// Check for common regex patterns
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-		// Check if it's escaped
-		if i > 0 && text[i-1] == '\\' {
-			continue
-		}
-		switch c {
-		case '.':
-			// Only treat '.' as regex if followed by a quantifier (*, +, ?)
-			// This allows "mastodon.social" to be treated as literal text
-			if i+1 < len(text) {
-				next := text[i+1]
-				if next == '*' || next == '+' || next == '?' {
-					return true
-				}
-			}
-		case '*', '+', '?', '[', ']', '{', '}', '|', '(', ')':
-			return true
-		case '^':
-			// ^ at start is common in regex, but at end it's likely literal
-			if i == 0 {
-				return true
-			}
-		case '$':
-			// $ at end is common in regex (end anchor), but at start it's likely literal (currency)
-			if i == len(text)-1 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// escapeUIAutomatorString escapes only the double quotes for UiAutomator string.
-// Used when the text is already a regex pattern.
-func escapeUIAutomatorString(s string) string {
-	return strings.ReplaceAll(s, `"`, `\"`)
-}
-
-// escapeUIAutomator escapes special characters for UiAutomator selector strings.
-func escapeUIAutomator(s string) string {
-	var result strings.Builder
-	result.Grow(len(s) * 2)
-
-	for _, c := range s {
-		switch c {
-		case '"':
-			result.WriteString(`\"`)
-		case '\\':
-			result.WriteString(`\\`)
-		case '\n':
-			result.WriteString(`\n`)
-		case '\r':
-			result.WriteString(`\r`)
-		case '\t':
-			result.WriteString(`\t`)
-		// Regex special characters
-		case '$', '^', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|':
-			result.WriteRune('\\')
-			result.WriteRune(c)
-		default:
-			result.WriteRune(c)
-		}
-	}
-	return result.String()
-}
 
 // successResult creates a success result.
 func successResult(msg string, elem *core.ElementInfo) *core.CommandResult {

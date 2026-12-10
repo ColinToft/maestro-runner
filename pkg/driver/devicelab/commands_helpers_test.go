@@ -1290,61 +1290,6 @@ func TestWaitForAnimationToEnd_ScreenshotError(t *testing.T) {
 }
 
 // =============================================================================
-// looksLikeRegex — pure dispatcher
-// =============================================================================
-
-func TestLooksLikeRegex(t *testing.T) {
-	cases := []struct {
-		in   string
-		want bool
-	}{
-		{"hello", false},
-		{"hello world", false},
-		{"^anchor", true},
-		{"end$", true},
-		{"middle$x", false}, // $ not at end
-		{"x^start", false},  // ^ not at start
-		{".*wildcard", true},
-		{".+wildcard", true},
-		{".?optional", true},
-		{"literal.dot", false}, // dot without quantifier
-		{"a*b", true},          // *
-		{"a+b", true},          // +
-		{"a?b", true},          // ?
-		{"set[abc]", true},     // [
-		{"end]", true},         // ]
-		{"group()", true},      // (
-		{"alt|alt", true},      // |
-		{"\\.escaped", false},  // escaped dot
-		{"", false},
-	}
-	for _, c := range cases {
-		if got := looksLikeRegex(c.in); got != c.want {
-			t.Errorf("looksLikeRegex(%q) = %v, want %v", c.in, got, c.want)
-		}
-	}
-}
-
-// =============================================================================
-// escapeUIAutomatorString
-// =============================================================================
-
-func TestEscapeUIAutomatorString(t *testing.T) {
-	cases := map[string]string{
-		"":          "",
-		"plain":     "plain",
-		`"quoted"`:  `\"quoted\"`,
-		`a"b"c`:     `a\"b\"c`,
-		`single'`:   `single'`,
-	}
-	for in, want := range cases {
-		if got := escapeUIAutomatorString(in); got != want {
-			t.Errorf("escapeUIAutomatorString(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-// =============================================================================
 // calculateTimeout
 // =============================================================================
 
@@ -1823,7 +1768,7 @@ func TestTapOn_PointOnly_DelegatesToTapOnPointWithCoords(t *testing.T) {
 }
 
 // =============================================================================
-// doubleTapOn — ID selector hits findElementForTap → findElement → tryFindElement
+// doubleTapOn — an ID selector reaches Finder.TryFind via findElementForTap
 // =============================================================================
 
 // scriptedClickClient: scripted FindElement + Click/DoubleClick/LongClick.
@@ -2444,35 +2389,6 @@ func TestPageTreeRelateAppliesEachRelation(t *testing.T) {
 }
 
 // =============================================================================
-// escapeUIAutomator — pure string escape
-// =============================================================================
-
-func TestEscapeUIAutomator(t *testing.T) {
-	cases := map[string]string{
-		"":             "",
-		"plain":        "plain",
-		`with "quote"`: `with \"quote\"`,
-		"new\nline":    `new\nline`,
-		"car\rriage":   `car\rriage`,
-		"tab\there":    `tab\there`,
-		`back\slash`:   `back\\slash`,
-		"dot.star*":    `dot\.star\*`,
-		"$dollar":      `\$dollar`,
-		"(parens)":     `\(parens\)`,
-		"[bracket]":    `\[bracket\]`,
-		"{brace}":      `\{brace\}`,
-		"a|b":          `a\|b`,
-		"a^b":          `a\^b`,
-		"a+b?":         `a\+b\?`,
-	}
-	for in, want := range cases {
-		if got := escapeUIAutomator(in); got != want {
-			t.Errorf("escapeUIAutomator(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-// =============================================================================
 // successResult / errorResult — tiny wrappers
 // =============================================================================
 
@@ -2487,55 +2403,6 @@ func TestSuccessAndErrorResult(t *testing.T) {
 	e := errorResult(err, "oops")
 	if e.Success || e.Message != "oops" || e.Error != err {
 		t.Errorf("errorResult: %+v", e)
-	}
-}
-
-// =============================================================================
-// buildSelectors / buildSelectorsForTap / buildClickableOnlyStrategies
-// =============================================================================
-
-func TestBuildSelectors_Smoke(t *testing.T) {
-	// Just ensure these return at least one strategy for text/id selectors
-	// without blowing up. The exact UiSelector strings are an implementation
-	// detail. Size-only selectors are handled by the page-source path, not
-	// UiAutomator, so they legitimately produce zero strategies — excluded.
-	cases := []flow.Selector{
-		{Text: "Hello"},
-		{ID: "com.app:id/btn"},
-		{Text: ".*regex.*"},
-	}
-	for _, sel := range cases {
-		strategies, err := buildSelectors(sel, 0)
-		if err != nil {
-			t.Errorf("buildSelectors(%+v): %v", sel, err)
-		}
-		if len(strategies) == 0 {
-			t.Errorf("buildSelectors(%+v): got 0 strategies", sel)
-		}
-		strategiesTap, err := buildSelectorsForTap(sel, 0)
-		if err != nil {
-			t.Errorf("buildSelectorsForTap(%+v): %v", sel, err)
-		}
-		if len(strategiesTap) == 0 {
-			t.Errorf("buildSelectorsForTap(%+v): got 0 strategies", sel)
-		}
-	}
-}
-
-func TestBuildClickableOnlyStrategies(t *testing.T) {
-	sel := flow.Selector{Text: "Sign In"}
-	strategies, err := buildClickableOnlyStrategies(sel)
-	if err != nil {
-		t.Fatalf("buildClickableOnlyStrategies: %v", err)
-	}
-	if len(strategies) == 0 {
-		t.Error("expected at least one clickable strategy for text selector")
-	}
-	// Every strategy should mention "clickable" in its UiSelector value.
-	for _, s := range strategies {
-		if !strings.Contains(s.Value, "clickable") {
-			t.Errorf("clickable-only strategy missing 'clickable' filter: %s", s.Value)
-		}
 	}
 }
 
