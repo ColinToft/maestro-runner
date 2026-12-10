@@ -15,6 +15,7 @@ import (
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 	"github.com/go-rod/rod/lib/input"
+	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
 )
 
@@ -2205,12 +2206,12 @@ func TestIsNonRenderableTagDirect(t *testing.T) {
 		want     bool
 	}
 	for _, tt := range []c{
-		{"#t", true},   // <title>
-		{"#s", true},   // <script>
-		{"#y", true},   // <style>
-		{"#m", true},   // <meta>
-		{"#l", true},   // <link>
-		{"#b", false},  // <button> — should be renderable
+		{"#t", true},  // <title>
+		{"#s", true},  // <script>
+		{"#y", true},  // <style>
+		{"#m", true},  // <meta>
+		{"#l", true},  // <link>
+		{"#b", false}, // <button> — should be renderable
 		{"body", false},
 	} {
 		elem, err := d.page.Element(tt.selector)
@@ -3201,26 +3202,72 @@ func TestJsSelectorTypeValue(t *testing.T) {
 	}
 }
 
-// --- Tests for needsDownload ---
-
-func TestNeedsDownload(t *testing.T) {
-	// Non-existent directory
-	if !needsDownload("/nonexistent/path/xyz") {
-		t.Error("needsDownload should return true for non-existent directory")
-	}
-
-	// Empty directory
-	dir := t.TempDir()
-	if !needsDownload(dir) {
-		t.Error("needsDownload should return true for empty directory")
-	}
-
-	// Directory with files
-	if err := os.WriteFile(dir+"/somefile", []byte("data"), 0o644); err != nil {
+// TestBrowserBin_Resolution: an explicit binary needs no cache lookup; the
+// cache lookup fails loudly when it cannot run.
+func TestBrowserBin_Resolution(t *testing.T) {
+	unreadable := t.TempDir()
+	if err := os.Chmod(unreadable, 0); err != nil {
 		t.Fatal(err)
 	}
-	if needsDownload(dir) {
-		t.Error("needsDownload should return false for non-empty directory")
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
+
+	for _, tc := range []struct {
+		name    string
+		home    string
+		cfg     Config
+		want    string
+		wantErr string
+	}{
+		{"explicit ChromeBin without a home", "", Config{ChromeBin: "/opt/chrome"}, "/opt/chrome", ""},
+		{"no home for the cache", "", Config{}, "", "locate browser cache"},
+		{"unreadable cache", unreadable, Config{}, "", "stat cached browser"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", tc.home)
+			got, err := browserBin(tc.cfg)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("expected error containing %q, got %q, %v", tc.wantErr, got, err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestBrowserBin_CachedChromiumIsNotRun: the stand-in passes rod's validation
+// run (so a regression cannot download) and records that it ran.
+func TestBrowserBin_CachedChromiumIsNotRun(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	b := launcher.NewBrowser()
+	b.RootDir = filepath.Join(home, ".maestro-runner", "browsers")
+	bin := b.BinPath()
+	marker := filepath.Join(home, "ran")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\ntouch '" + marker + "'\necho '<html><head></head><body></body></html>'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, browser := range []string{"", "chromium"} {
+		got, err := browserBin(Config{Browser: browser})
+		if err != nil {
+			t.Fatalf("browserBin(Browser=%q): %v", browser, err)
+		}
+		if got != bin {
+			t.Errorf("browserBin(Browser=%q) = %q, want cached %q", browser, got, bin)
+		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("browserBin executed the cached Chromium; it must only check that it exists")
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 }
 

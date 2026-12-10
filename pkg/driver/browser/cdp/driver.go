@@ -74,7 +74,6 @@ type Driver struct {
 	consoleLogs []ConsoleEntry
 	consoleMu   sync.Mutex
 
-
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -88,15 +87,10 @@ func New(cfg Config) (*Driver, error) {
 		cfg.ViewportH = defaultViewportH
 	}
 
-	// Cache downloaded browsers in ~/.maestro-runner/browsers/
-	homeDir, _ := os.UserHomeDir()
-	if homeDir != "" {
-		launcher.DefaultBrowserDir = filepath.Join(homeDir, ".maestro-runner", "browsers")
+	chromeBin, err := browserBin(cfg)
+	if err != nil {
+		return nil, err
 	}
-
-	// Resolve which browser binary to use.
-	// Priority: ChromeBin (direct path) > Browser flag > default (chromium/download)
-	chromeBin := resolveBrowserBin(cfg)
 
 	// Use a clean profile with password manager disabled
 	l := launcher.New().Headless(cfg.Headless).
@@ -117,16 +111,7 @@ func New(cfg Config) (*Driver, error) {
 		}
 		profileDir, ownedDir = dir, dir
 	}
-	l = l.Set(flags.UserDataDir, profileDir)
-	if chromeBin != "" {
-		l = l.Bin(chromeBin)
-	} else {
-		// Using Rod's bundled Chromium — check if download is needed
-		browserDir := launcher.DefaultBrowserDir
-		if needsDownload(browserDir) {
-			log.Printf("[browser] Downloading Chromium (first time only, subsequent runs will be faster)...")
-		}
-	}
+	l = l.Set(flags.UserDataDir, profileDir).Bin(chromeBin)
 
 	// Write Chrome preferences to disable password manager and breach detection
 	writeChromePref(profileDir)
@@ -194,7 +179,9 @@ func New(cfg Config) (*Driver, error) {
 		if err := page.Navigate(cfg.URL); err != nil {
 			return nil, fmt.Errorf("failed to navigate to %s: %w", cfg.URL, err)
 		}
-		page.MustWaitLoad()
+		if err := page.WaitLoad(); err != nil {
+			return nil, fmt.Errorf("failed to load %s: %w", cfg.URL, err)
+		}
 		p := page.Timeout(5 * time.Second)
 		_ = p.WaitDOMStable(300*time.Millisecond, 0)
 		d.network.waitForIdle(5*time.Second, 500*time.Millisecond)
@@ -311,7 +298,7 @@ func detectChrome() string {
 }
 
 // resolveBrowserBin determines which browser binary to use based on config.
-// Returns empty string to let Rod download/use its bundled Chromium.
+// Returns empty string to use rod's pinned Chromium (see browserBin).
 func resolveBrowserBin(cfg Config) string {
 	// Explicit ChromeBin takes highest priority (programmatic use)
 	if cfg.ChromeBin != "" {
@@ -327,7 +314,7 @@ func resolveBrowserBin(cfg Config) string {
 			return path
 		}
 		log.Printf("[browser] Chrome not found, falling back to Chromium")
-		return "" // fall back to Rod download
+		return "" // fall back to rod's Chromium
 	case "", "chromium":
 		// Default: use Rod's bundled Chromium (download if needed)
 		return ""
@@ -346,33 +333,34 @@ func resolveBrowserBin(cfg Config) string {
 // if needed. Call this once before creating multiple parallel drivers to avoid
 // N simultaneous downloads on first run.
 func EnsureBrowser(cfg Config) error {
-	if resolveBrowserBin(cfg) != "" {
-		return nil // using a local binary, no download needed
-	}
-
-	homeDir, _ := os.UserHomeDir()
-	if homeDir != "" {
-		launcher.DefaultBrowserDir = filepath.Join(homeDir, ".maestro-runner", "browsers")
-	}
-
-	b := launcher.NewBrowser()
-	b.RootDir = launcher.DefaultBrowserDir
-
-	if needsDownload(b.RootDir) {
-		log.Printf("[browser] Downloading Chromium (first time only, subsequent runs will be faster)...")
-	}
-
-	_, err := b.Get()
+	_, err := browserBin(cfg)
 	return err
 }
 
-// needsDownload checks if the browser cache directory is empty or missing.
-func needsDownload(browserDir string) bool {
-	entries, err := os.ReadDir(browserDir)
-	if err != nil {
-		return true // directory doesn't exist
+// browserBin returns the configured browser, else rod's pinned Chromium,
+// downloaded only when absent. rod's Browser.Get is skipped for a cached one:
+// it test-runs Chromium with no deadline, and re-downloads if that run fails.
+func browserBin(cfg Config) (string, error) {
+	if bin := resolveBrowserBin(cfg); bin != "" {
+		return bin, nil
 	}
-	return len(entries) == 0
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("locate browser cache: %w", err)
+	}
+	b := launcher.NewBrowser()
+	b.RootDir = filepath.Join(homeDir, ".maestro-runner", "browsers")
+	bin := b.BinPath()
+	if _, err := os.Stat(bin); err == nil {
+		return bin, nil
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("stat cached browser %s: %w", bin, err)
+	}
+	log.Printf("[browser] Downloading Chromium (first time only, subsequent runs will be faster)...")
+	if _, err := b.Get(); err != nil {
+		return "", fmt.Errorf("download Chromium: %w", err)
+	}
+	return bin, nil
 }
 
 // Close shuts down the browser. Safe to call multiple times.
