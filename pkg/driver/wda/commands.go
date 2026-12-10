@@ -2,6 +2,7 @@ package wda
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -26,7 +27,7 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 	}
 
 	// Handle keyboard key names — iOS keyboard buttons aren't reliably findable via WDA
-	if step.Selector.Text != "" {
+	if step.Selector.Text != "" && flow.OnlyFields(step.Selector, "text") {
 		if keyChar := iosKeyboardKey(step.Selector.Text); keyChar != "" {
 			if err := d.client.SendKeys(keyChar, 0); err != nil {
 				return errorResult(err, fmt.Sprintf("Failed to send key: %s", step.Selector.Text))
@@ -230,11 +231,14 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 		// counts as present, so the flow no longer needs to scroll it into
 		// view before asserting absence.
 		exists, err := d.existsInFullTree(step.Selector)
-		if err != nil || !exists {
+		if err == nil && !exists {
 			return successResult("Element is not visible", nil)
 		}
 
 		if time.Now().After(deadline) {
+			if err != nil {
+				return errorResult(err, fmt.Sprintf("Could not read the page source: %s", selectorDesc(step.Selector)))
+			}
 			return errorResult(fmt.Errorf("element is visible"), fmt.Sprintf("Element should not be visible: %s", selectorDesc(step.Selector)))
 		}
 
@@ -1596,6 +1600,7 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 		selector = step.NotVisible
 	}
 
+	var readErr error
 	for {
 		select {
 		case <-ctx.Done():
@@ -1605,6 +1610,9 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 					context.DeadlineExceeded,
 					fmt.Sprintf("Element '%s' not visible within %v", selector.Describe(), timeout),
 				)
+			}
+			if readErr != nil {
+				return errorResult(readErr, fmt.Sprintf("Could not read whether '%s' is gone: %v", selector.Describe(), readErr))
 			}
 			return errorResult(
 				context.DeadlineExceeded,
@@ -1619,10 +1627,12 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 				}
 			} else {
 				// Single attempt for not visible check
-				info, err := d.findElementOnce(*step.NotVisible)
-				if err != nil || info == nil {
+				// Only a find that matched nothing is absence; any other error keeps polling.
+				_, err := d.findElementOnce(*step.NotVisible)
+				if errors.Is(err, flow.ErrNoMatch) {
 					return successResult("Element became not visible", nil)
 				}
+				readErr = err
 			}
 			// HTTP round-trip (~100ms) is natural rate limit, no sleep needed
 		}

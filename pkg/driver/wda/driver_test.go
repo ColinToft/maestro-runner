@@ -903,7 +903,6 @@ func TestBuildStateFilter(t *testing.T) {
 	enabledTrue := true
 	enabledFalse := false
 	selectedTrue := true
-	focusedTrue := true
 
 	tests := []struct {
 		sel      flow.Selector
@@ -912,7 +911,6 @@ func TestBuildStateFilter(t *testing.T) {
 		{flow.Selector{Enabled: &enabledTrue}, []string{"enabled == true"}},
 		{flow.Selector{Enabled: &enabledFalse}, []string{"enabled == false"}},
 		{flow.Selector{Selected: &selectedTrue}, []string{"selected == true"}},
-		{flow.Selector{Focused: &focusedTrue}, []string{"hasFocus == true"}},
 		{flow.Selector{Enabled: &enabledTrue, Selected: &selectedTrue}, []string{"enabled == true", "selected == true"}},
 	}
 
@@ -934,40 +932,8 @@ func TestBuildStateFilterEmpty(t *testing.T) {
 	}
 }
 
-// TestGetRelativeFilter tests relative filter extraction
-func TestGetRelativeFilter(t *testing.T) {
-	below := &flow.Selector{Text: "anchor"}
-	above := &flow.Selector{Text: "anchor"}
-	leftOf := &flow.Selector{Text: "anchor"}
-	rightOf := &flow.Selector{Text: "anchor"}
-	childOf := &flow.Selector{Text: "anchor"}
-	containsChild := &flow.Selector{Text: "anchor"}
-	insideOf := &flow.Selector{Text: "anchor"}
-
-	tests := []struct {
-		sel          flow.Selector
-		expectedType relativeFilterType
-	}{
-		{flow.Selector{Below: below}, filterBelow},
-		{flow.Selector{Above: above}, filterAbove},
-		{flow.Selector{LeftOf: leftOf}, filterLeftOf},
-		{flow.Selector{RightOf: rightOf}, filterRightOf},
-		{flow.Selector{ChildOf: childOf}, filterChildOf},
-		{flow.Selector{ContainsChild: containsChild}, filterContainsChild},
-		{flow.Selector{InsideOf: insideOf}, filterInsideOf},
-		{flow.Selector{Text: "noRelative"}, filterNone},
-	}
-
-	for _, tc := range tests {
-		_, ft := getRelativeFilter(tc.sel)
-		if ft != tc.expectedType {
-			t.Errorf("Expected filter type %v, got %v", tc.expectedType, ft)
-		}
-	}
-}
-
-// TestApplyRelativeFilter tests filter application
-func TestApplyRelativeFilter(t *testing.T) {
+// pageTree.Relate applies the relation it is given.
+func TestPageTreeRelateAppliesTheRelation(t *testing.T) {
 	anchor := &ParsedElement{Bounds: core.Bounds{X: 100, Y: 100, Width: 50, Height: 50}}
 	candidates := []*ParsedElement{
 		{Label: "Below", Bounds: core.Bounds{X: 100, Y: 200, Width: 50, Height: 50}},
@@ -975,22 +941,17 @@ func TestApplyRelativeFilter(t *testing.T) {
 	}
 
 	// Test filterBelow
-	result := applyRelativeFilter(candidates, anchor, filterBelow)
+	result := pageTree(candidates).Relate(candidates, anchor, flow.RelBelow)
 	if len(result) != 1 || result[0].Label != "Below" {
 		t.Error("filterBelow failed")
 	}
 
 	// Test filterAbove
-	result = applyRelativeFilter(candidates, anchor, filterAbove)
+	result = pageTree(candidates).Relate(candidates, anchor, flow.RelAbove)
 	if len(result) != 1 || result[0].Label != "Above" {
 		t.Error("filterAbove failed")
 	}
 
-	// Test filterNone (returns all)
-	result = applyRelativeFilter(candidates, anchor, filterNone)
-	if len(result) != 2 {
-		t.Error("filterNone should return all candidates")
-	}
 }
 
 // TestSelectorDesc tests selector description
@@ -1401,7 +1362,7 @@ func TestFindElementRelativeBelow(t *testing.T) {
 	info, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2000*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
@@ -1425,7 +1386,7 @@ func TestFindElementRelativeAbove(t *testing.T) {
 	info, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2000*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
@@ -1449,7 +1410,7 @@ func TestFindElementRelativeRightOf(t *testing.T) {
 	info, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2000*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
@@ -1473,7 +1434,7 @@ func TestFindElementRelativeLeftOf(t *testing.T) {
 	info, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2000*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
@@ -1497,7 +1458,7 @@ func TestFindElementRelativeAnchorNotFound(t *testing.T) {
 	_, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err == nil {
 		t.Error("Expected error when anchor not found")
@@ -1518,7 +1479,7 @@ func TestFindElementRelativeNoMatch(t *testing.T) {
 	_, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err == nil {
 		t.Error("Expected error when no element matches")
@@ -1539,7 +1500,7 @@ func TestResolveRelativeSelectorWithIndex(t *testing.T) {
 		Index: "0",
 	}
 
-	info, err := driver.resolveRelativeSelector(sel, elements)
+	info, err := flow.Resolve(pageTree(elements), sel)
 	if err != nil {
 		t.Fatalf("Expected success with index, got: %v", err)
 	}
@@ -1561,7 +1522,7 @@ func TestResolveRelativeSelectorNegativeIndex(t *testing.T) {
 		Index: "-1", // Last element
 	}
 
-	info, err := driver.resolveRelativeSelector(sel, elements)
+	info, err := flow.Resolve(pageTree(elements), sel)
 	if err != nil {
 		t.Fatalf("Expected success with negative index, got: %v", err)
 	}
@@ -1585,7 +1546,7 @@ func TestResolveRelativeSelectorContainsDescendants(t *testing.T) {
 		},
 	}
 
-	info, err := driver.resolveRelativeSelector(sel, elements)
+	info, err := flow.Resolve(pageTree(elements), sel)
 	if err != nil {
 		t.Fatalf("Expected success with containsDescendants, got: %v", err)
 	}
@@ -1790,13 +1751,13 @@ func TestTapOnWithRelativeSelector(t *testing.T) {
 	}
 }
 
-// TestFindElementQuickSuccess tests quick element finding
-func TestFindElementQuickSuccess(t *testing.T) {
+// TestFindElementOnceSuccess tests quick element finding
+func TestFindElementOnceSuccess(t *testing.T) {
 	server := mockWDAServerForDriver()
 	defer server.Close()
 	driver := createTestDriver(server)
 
-	info, err := driver.findElementQuick(flow.Selector{Text: "Login"}, 1000)
+	info, err := driver.findElementOnce(flow.Selector{Text: "Login"})
 	if err != nil {
 		t.Fatalf("Expected success, got error: %v", err)
 	}
@@ -1805,8 +1766,8 @@ func TestFindElementQuickSuccess(t *testing.T) {
 	}
 }
 
-// TestFindElementQuickNotFound tests quick element finding when not found
-func TestFindElementQuickNotFound(t *testing.T) {
+// TestFindElementOnceNotFound tests quick element finding when not found
+func TestFindElementOnceNotFound(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
@@ -1827,7 +1788,7 @@ func TestFindElementQuickNotFound(t *testing.T) {
 	defer server.Close()
 	driver := createTestDriver(server)
 
-	_, err := driver.findElementQuick(flow.Selector{Text: "NonExistent"}, 200)
+	_, err := driver.findElementOnce(flow.Selector{Text: "NonExistent"})
 	if err == nil {
 		t.Error("Expected error when element not found")
 	}
@@ -1884,7 +1845,7 @@ func TestApplyRelativeFilterLeftOf(t *testing.T) {
 		{Label: "Right", Bounds: core.Bounds{X: 300, Y: 100, Width: 50, Height: 50}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterLeftOf)
+	result := pageTree(candidates).Relate(candidates, anchor, flow.RelLeftOf)
 	if len(result) != 1 || result[0].Label != "Left" {
 		t.Error("filterLeftOf failed")
 	}
@@ -1898,7 +1859,7 @@ func TestApplyRelativeFilterRightOf(t *testing.T) {
 		{Label: "Right", Bounds: core.Bounds{X: 200, Y: 100, Width: 50, Height: 50}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterRightOf)
+	result := pageTree(candidates).Relate(candidates, anchor, flow.RelRightOf)
 	if len(result) != 1 || result[0].Label != "Right" {
 		t.Error("filterRightOf failed")
 	}
@@ -1912,7 +1873,7 @@ func TestApplyRelativeFilterChildOf(t *testing.T) {
 		{Label: "Outside", Bounds: core.Bounds{X: 500, Y: 500, Width: 100, Height: 100}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterChildOf)
+	result := pageTree(candidates).Relate(candidates, anchor, flow.RelChildOf)
 	if len(result) != 1 || result[0].Label != "Inside" {
 		t.Error("filterChildOf failed")
 	}
@@ -1926,7 +1887,7 @@ func TestApplyRelativeFilterContainsChild(t *testing.T) {
 		{Label: "Other", Bounds: core.Bounds{X: 500, Y: 500, Width: 100, Height: 100}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterContainsChild)
+	result := pageTree(candidates).Relate(candidates, anchor, flow.RelContainsChild)
 	if len(result) != 1 || result[0].Label != "Container" {
 		t.Error("filterContainsChild failed")
 	}
@@ -1940,7 +1901,7 @@ func TestApplyRelativeFilterInsideOf(t *testing.T) {
 		{Label: "Outside", Bounds: core.Bounds{X: 500, Y: 500, Width: 100, Height: 100}},
 	}
 
-	result := applyRelativeFilter(candidates, anchor, filterInsideOf)
+	result := pageTree(candidates).Relate(candidates, anchor, flow.RelInsideOf)
 	if len(result) != 1 || result[0].Label != "Inside" {
 		t.Error("filterInsideOf failed")
 	}
@@ -2617,8 +2578,8 @@ func TestLaunchAppExistingSessionFails(t *testing.T) {
 	}
 }
 
-// TestFindElementQuickWithError tests findElementQuick error handling
-func TestFindElementQuickWithError(t *testing.T) {
+// TestFindElementOnceWithError tests findElementOnce error handling
+func TestFindElementOnceWithError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
@@ -2635,7 +2596,7 @@ func TestFindElementQuickWithError(t *testing.T) {
 	defer server.Close()
 	driver := createTestDriver(server)
 
-	_, err := driver.findElementQuick(flow.Selector{Text: "Test"}, 100)
+	_, err := driver.findElementOnce(flow.Selector{Text: "Test"})
 	if err == nil {
 		t.Error("Expected error when source fails")
 	}
@@ -3762,8 +3723,8 @@ func TestMatchesTextExactPatternMatch(t *testing.T) {
 	}
 }
 
-// TestFindElementQuickWithSize tests findElementQuick with width/height selector
-func TestFindElementQuickWithSize(t *testing.T) {
+// TestFindElementOnceWithSize tests findElementOnce with width/height selector
+func TestFindElementOnceWithSize(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/source") {
@@ -3783,7 +3744,7 @@ func TestFindElementQuickWithSize(t *testing.T) {
 
 	// Find by width
 	sel := flow.Selector{Width: 100, Height: 50, Tolerance: 5}
-	info, err := driver.findElementQuick(sel, 1000)
+	info, err := driver.findElementOnce(sel)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -3792,8 +3753,8 @@ func TestFindElementQuickWithSize(t *testing.T) {
 	}
 }
 
-// TestFindElementQuickWDAFallback tests findElementQuick when WDA fails
-func TestFindElementQuickWDAFallback(t *testing.T) {
+// TestFindElementOnceWDAFallback tests findElementOnce when WDA fails
+func TestFindElementOnceWDAFallback(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		// WDA element finds fail
@@ -3820,7 +3781,7 @@ func TestFindElementQuickWDAFallback(t *testing.T) {
 	driver := createTestDriver(server)
 
 	sel := flow.Selector{ID: "testID"}
-	info, err := driver.findElementQuick(sel, 1000)
+	info, err := driver.findElementOnce(sel)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -3843,7 +3804,7 @@ func TestResolveRelativeSelectorAllElements(t *testing.T) {
 		Below: &flow.Selector{Text: "Header"},
 	}
 
-	info, err := driver.resolveRelativeSelector(sel, elements)
+	info, err := flow.Resolve(pageTree(elements), sel)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -3852,7 +3813,7 @@ func TestResolveRelativeSelectorAllElements(t *testing.T) {
 	}
 }
 
-// TestFindElementRelativeParseError tests findElementRelative when parse fails
+// TestFindElementRelativeParseError tests a relative find when parse fails
 func TestFindElementRelativeParseError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -3875,14 +3836,14 @@ func TestFindElementRelativeParseError(t *testing.T) {
 	_, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err == nil {
 		t.Error("Expected error when XML parse fails")
 	}
 }
 
-// TestFindElementRelativeSourceError tests findElementRelative when source fails
+// TestFindElementRelativeSourceError tests a relative find when source fails
 func TestFindElementRelativeSourceError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -3908,7 +3869,7 @@ func TestFindElementRelativeSourceError(t *testing.T) {
 	_, err := func() (*core.ElementInfo, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
-		return driver.findElementRelativeWithContext(ctx, sel)
+		return driver.findElementWithContext(ctx, sel)
 	}()
 	if err == nil {
 		t.Error("Expected error when source fails")
@@ -4032,7 +3993,7 @@ func TestContainsDescendantsFilter(t *testing.T) {
 		},
 	}
 
-	info, err := driver.resolveRelativeSelector(sel, elements)
+	info, err := flow.Resolve(pageTree(elements), sel)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -4111,23 +4072,6 @@ func TestBuildStateFilterSelected(t *testing.T) {
 	result = buildStateFilter(sel)
 	if result != " AND selected == false" {
 		t.Errorf("Expected selected == false, got: %s", result)
-	}
-}
-
-// TestBuildStateFilterFocused tests buildStateFilter with focused
-func TestBuildStateFilterFocused(t *testing.T) {
-	focused := true
-	sel := flow.Selector{Focused: &focused}
-	result := buildStateFilter(sel)
-	if result != " AND hasFocus == true" {
-		t.Errorf("Expected hasFocus == true, got: %s", result)
-	}
-
-	focused = false
-	sel = flow.Selector{Focused: &focused}
-	result = buildStateFilter(sel)
-	if result != " AND hasFocus == false" {
-		t.Errorf("Expected hasFocus == false, got: %s", result)
 	}
 }
 
@@ -4605,8 +4549,8 @@ func TestTapOnPointWithPercentageWindowSizeError(t *testing.T) {
 	}
 }
 
-// TestFindElementQuickWithRelative tests findElementQuick with relative selector
-func TestFindElementQuickWithRelative(t *testing.T) {
+// TestFindElementOnceWithRelative tests findElementOnce with relative selector
+func TestFindElementOnceWithRelative(t *testing.T) {
 	server := mockWDAServerForRelativeElements()
 	defer server.Close()
 	driver := createTestDriver(server)
@@ -4615,7 +4559,7 @@ func TestFindElementQuickWithRelative(t *testing.T) {
 		Text:  "BelowButton",
 		Below: &flow.Selector{Text: "Header"},
 	}
-	info, err := driver.findElementQuick(sel, 1000)
+	info, err := driver.findElementOnce(sel)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -4766,26 +4710,44 @@ func TestInputTextTapError(t *testing.T) {
 	}
 }
 
-// TestAssertNotVisibleWithTimeout tests assertNotVisible with custom timeout
-func TestAssertNotVisibleWithTimeout(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		// Return error to indicate element not found
-		jsonResponse(w, map[string]interface{}{
-			"value": map[string]interface{}{"error": "not found"},
-		})
-	}))
-	defer server.Close()
-	driver := createTestDriver(server)
-
-	step := &flow.AssertNotVisibleStep{
-		Selector: flow.Selector{Text: "SomeText"},
-		BaseStep: flow.BaseStep{TimeoutMs: 500},
-	}
-	result := driver.assertNotVisible(step)
-
-	if !result.Success {
-		t.Errorf("Expected success for not visible element: %v", result.Error)
+// assertNotVisible and waitUntil notVisible pass only on flow.ErrNoMatch; an unreadable source or a malformed index fails.
+func TestNotVisiblePassesOnlyOnNoMatch(t *testing.T) {
+	const app = `<AppiumAUT><XCUIElementTypeApplication type="XCUIElementTypeApplication" x="0" y="0" width="390" height="844">%s</XCUIElementTypeApplication></AppiumAUT>`
+	shown := fmt.Sprintf(app, `<XCUIElementTypeStaticText type="XCUIElementTypeStaticText" label="SomeText" visible="true" x="10" y="10" width="100" height="20"/>`)
+	for _, c := range []struct {
+		name   string
+		source interface{}
+		sel    flow.Selector
+		pass   bool
+	}{
+		{"element absent", fmt.Sprintf(app, ""), flow.Selector{Text: "SomeText"}, true},
+		{"source unreadable", map[string]interface{}{"error": "unknown error", "message": "source failed"}, flow.Selector{Text: "SomeText"}, false},
+		{"malformed index with the element shown", shown, flow.Selector{Text: "SomeText", Index: "first"}, false},
+		{"out-of-range index", shown, flow.Selector{Text: "SomeText", Index: "3"}, true},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(r.URL.Path, "/window/size") {
+				jsonResponse(w, map[string]interface{}{"value": map[string]interface{}{"width": 390.0, "height": 844.0}})
+				return
+			}
+			if strings.Contains(r.URL.Path, "/source") {
+				jsonResponse(w, map[string]interface{}{"value": c.source})
+				return
+			}
+			jsonResponse(w, map[string]interface{}{"value": map[string]interface{}{"error": "no such element", "message": "none"}})
+		}))
+		driver := createTestDriver(server)
+		sel := c.sel
+		assert := driver.assertNotVisible(&flow.AssertNotVisibleStep{Selector: sel, BaseStep: flow.BaseStep{TimeoutMs: 500}})
+		wait := driver.waitUntil(&flow.WaitUntilStep{NotVisible: &sel, BaseStep: flow.BaseStep{TimeoutMs: 500}})
+		server.Close()
+		if assert.Success != c.pass {
+			t.Errorf("%s: assertNotVisible success = %v (%v), want %v", c.name, assert.Success, assert.Error, c.pass)
+		}
+		if wait.Success != c.pass {
+			t.Errorf("%s: waitUntil notVisible success = %v (%v), want %v", c.name, wait.Success, wait.Error, c.pass)
+		}
 	}
 }
 
@@ -5403,7 +5365,7 @@ func TestTapOnWithSelectorParseError(t *testing.T) {
 	}
 }
 
-// TestFindElementRelativeWithNonExistentAnchor tests findElementRelative with anchor that doesn't match
+// TestFindElementRelativeWithNonExistentAnchor tests a relative find with anchor that doesn't match
 func TestFindElementRelativeWithNonExistentAnchor(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -5775,7 +5737,7 @@ func TestSimpleSelectorWithIndex(t *testing.T) {
 		{"index 2 returns third", "2", 400},
 		{"index -1 returns last", "-1", 400},
 		{"index -2 returns second to last", "-2", 250},
-		{"index out of range defaults to first", "99", 100},
+		{"index out of range is an error", "99", -1},
 	}
 
 	for _, tt := range tests {
@@ -5806,6 +5768,12 @@ func TestSimpleSelectorWithIndex(t *testing.T) {
 				Index: tt.index,
 			}
 			info, err := driver.findElementByPageSourceOnce(sel)
+			if tt.expectedY < 0 {
+				if err == nil {
+					t.Fatalf("expected an error for index %s, got Y=%d", tt.index, info.Bounds.Y)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("expected success, got error: %v", err)
 			}
@@ -6076,7 +6044,7 @@ func TestStabilizeFrameKeepsRelativeConstraint(t *testing.T) {
 		Below: &flow.Selector{Text: "Delete thing\\?"},
 	}
 
-	resolved, err := driver.findElementRelativeOnce(sel)
+	resolved, err := driver.findElementByPageSourceOnce(sel)
 	if err != nil {
 		t.Fatalf("relative resolution failed: %v", err)
 	}
@@ -6201,8 +6169,70 @@ func TestElementGoneWhenAnyReadSaysItLeftTheTree(t *testing.T) {
 	}
 }
 
-// isElementGone classifies by WDA's error code alone.
-func TestIsElementGone(t *testing.T) {
+// An element XCUITest reports not displayed is absent unless bounds inside the
+// screen override it: with no bounds it is absent, and an unknown screen size
+// is a real error.
+func TestUndisplayedElementIsAbsentUnlessItsBoundsAreOnScreen(t *testing.T) {
+	onScreen := map[string]interface{}{"x": 10.0, "y": 100.0, "width": 50.0, "height": 50.0}
+	offScreen := map[string]interface{}{"x": 10.0, "y": 5000.0, "width": 50.0, "height": 50.0}
+	cases := []struct {
+		name        string
+		displayed   bool
+		rect        map[string]interface{} // nil: the rect read fails
+		screenKnown bool
+		want        string // "found", "noMatch" or "error"
+	}{
+		{"displayed", true, onScreen, true, "found"},
+		{"displayed, rect read fails", true, nil, true, "found"},
+		{"not displayed, bounds on screen", false, onScreen, true, "found"},
+		{"not displayed, bounds off screen", false, offScreen, true, "noMatch"},
+		{"not displayed, rect read fails", false, nil, true, "noMatch"},
+		{"not displayed, rect read fails, screen unknown", false, nil, false, "noMatch"},
+		{"not displayed, screen size unknown", false, onScreen, false, "error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch attr := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]; attr {
+				case "displayed":
+					jsonResponse(w, map[string]interface{}{"value": tc.displayed})
+				case "rect":
+					if tc.rect == nil {
+						w.WriteHeader(http.StatusInternalServerError)
+						jsonResponse(w, map[string]interface{}{"value": map[string]interface{}{"error": "unknown error", "message": "rect"}})
+						return
+					}
+					jsonResponse(w, map[string]interface{}{"value": tc.rect})
+				default:
+					jsonResponse(w, map[string]interface{}{"value": "label"})
+				}
+			}))
+			defer server.Close()
+			driver := createTestDriver(server)
+			if !tc.screenKnown {
+				driver.info.ScreenWidth, driver.info.ScreenHeight = 0, 0
+			}
+
+			info, err := driver.getElementInfo("E1")
+			got := "found"
+			switch {
+			case errors.Is(err, flow.ErrNoMatch):
+				got = "noMatch"
+			case err != nil:
+				got = "error"
+			case info == nil:
+				t.Fatal("getElementInfo returned neither info nor error")
+			}
+			if got != tc.want {
+				t.Errorf("getElementInfo = %s (err: %v), want %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// A WDA error is flow.ErrNoMatch by its W3C code alone.
+func TestWDAErrorIsNoMatchByCodeAlone(t *testing.T) {
 	cases := []struct {
 		err  error
 		gone bool
@@ -6216,8 +6246,8 @@ func TestIsElementGone(t *testing.T) {
 		{nil, false},
 	}
 	for _, tc := range cases {
-		if got := isElementGone(tc.err); got != tc.gone {
-			t.Errorf("isElementGone(%v)=%v, want %v", tc.err, got, tc.gone)
+		if got := errors.Is(tc.err, flow.ErrNoMatch); got != tc.gone {
+			t.Errorf("errors.Is(%v, flow.ErrNoMatch)=%v, want %v", tc.err, got, tc.gone)
 		}
 	}
 }

@@ -219,6 +219,7 @@ func (r *Runner) executeFlow(ctx context.Context, f flow.Flow, detail *report.Fl
 		indexWriter: indexWriter,
 		flowIdx:     flowIdx,
 		totalFlows:  totalFlows,
+		walked:      map[string]bool{},
 	}
 	return fr.Run()
 }

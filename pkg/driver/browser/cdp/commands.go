@@ -3,6 +3,7 @@ package cdp
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -328,15 +329,9 @@ func (d *Driver) tapOnPoint(step *flow.TapOnPointStep) *core.CommandResult {
 }
 
 // assertVisible asserts that an element is visible.
-// Uses the JS helper's visibility check for plain selectors (RAF-based polling
-// in the browser, faster than CDP round-trips). Falls back to the Go-side
-// finder for selectors the JS fast path can't handle correctly:
-//   - state filters (Enabled / Checked / Focused / Selected) — the Go finder
-//     applies these via matchesStateFilters; the JS waitForVisible path does not.
-//   - Nth > 0 — the Go finder respects index/out-of-range; the JS path just
-//     checks "any visible".
-//   - Role selectors — implicit ARIA roles (e.g. <a> as "link") need the CDP
-//     accessibility tree, which only the Go path uses.
+// Uses the JS helper's visibility check (RAF-based polling in the browser,
+// faster than CDP round-trips) for a selector it reads whole; any other goes
+// through the Go-side finder.
 func (d *Driver) assertVisible(step *flow.AssertVisibleStep) *core.CommandResult {
 	timeoutMs := step.TimeoutMs
 	if timeoutMs == 0 {
@@ -344,12 +339,8 @@ func (d *Driver) assertVisible(step *flow.AssertVisibleStep) *core.CommandResult
 	}
 	desc := step.Selector.DescribeQuoted()
 
-	// Track unsupported-field warnings even when we take the JS fast path
-	// (findElement records them but the fast path bypasses findElement).
-	d.recordUnsupportedFields(&step.Selector)
-
 	selectorType, selectorValue := jsSelectorTypeValue(step.Selector)
-	if selectorType != "" && !needsGoFinder(step.Selector) {
+	if selectorType != "" {
 		// Use RAF-based JS polling: consistent with waitUntil visibility checks
 		result, err := d.page.Timeout(time.Duration(timeoutMs+1000) * time.Millisecond).Evaluate(
 			rod.Eval(`(type, value, timeout) => window.__maestro.waitForVisible(type, value, timeout)`,
@@ -381,36 +372,6 @@ func (d *Driver) assertVisible(step *flow.AssertVisibleStep) *core.CommandResult
 	return successResult(fmt.Sprintf("Element %s is visible", desc), info)
 }
 
-// needsGoFinder reports whether a selector has features the JS fast-path
-// (waitForVisible) does not implement, so the caller must route through the
-// Go-side findElement instead. Keep this in sync with the Go finder's
-// capabilities.
-func needsGoFinder(sel flow.Selector) bool {
-	if sel.Enabled != nil || sel.Checked != nil || sel.Focused != nil || sel.Selected != nil {
-		return true
-	}
-	if sel.EffectiveNth() > 0 {
-		return true
-	}
-	if sel.Role != "" {
-		return true
-	}
-	return false
-}
-
-// recordUnsupportedFields registers any web-unsupported selector fields in
-// d.warnedFields so consumers (and tests) can detect them, and logs each new
-// field once. Callers that bypass findElement still need to call this.
-func (d *Driver) recordUnsupportedFields(sel *flow.Selector) {
-	unsupported := flow.CheckUnsupportedFields(sel, "web")
-	for _, field := range unsupported {
-		if !d.warnedFields[field] {
-			d.warnedFields[field] = true
-			log.Printf("[browser] warning: %q is not supported on web — will be ignored", field)
-		}
-	}
-}
-
 // assertNotVisible asserts that an element is NOT visible.
 // Uses RAF-based polling in the browser for fast resolution (~16ms) instead of
 // CDP round-trips with 200ms polling.
@@ -422,6 +383,9 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 
 	selectorType, selectorValue := jsSelectorTypeValue(step.Selector)
 	desc := step.Selector.DescribeQuoted()
+	if selectorType == "" {
+		return d.waitUntilNotVisible(step.Selector, timeoutMs)
+	}
 
 	// Use the JS RAF-based polling: runs inside the browser, no CDP round-trips.
 	// Resolves within ~16ms of element disappearing.
@@ -431,8 +395,7 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 			selectorType, selectorValue, timeoutMs).ByPromise(),
 	)
 	if err != nil {
-		// JS evaluation failed (e.g. page navigated) — element is gone
-		return successResult(fmt.Sprintf("Element %s is not visible", desc), nil)
+		return errorResult(err, fmt.Sprintf("Could not check whether %s is visible", desc))
 	}
 
 	if result.Value.Bool() {
@@ -445,9 +408,13 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 	)
 }
 
-// jsSelectorTypeValue extracts the selector type and value for use with the
-// browser-side __maestro JS helper functions.
+// jsSelectorTypeValue returns the __maestro helpers' type and value for a
+// selector they read whole: one field, not role (implicit roles need the
+// accessibility tree); for any other, "", "".
 func jsSelectorTypeValue(sel flow.Selector) (string, string) {
+	if fields := flow.SetFields(sel); len(fields) != 1 || fields[0] == "role" {
+		return "", ""
+	}
 	switch {
 	case sel.CSS != "":
 		return "css", sel.CSS
@@ -463,8 +430,6 @@ func jsSelectorTypeValue(sel flow.Selector) (string, string) {
 		return "alt", sel.Alt
 	case sel.Title != "":
 		return "title", sel.Title
-	case sel.Role != "":
-		return "role", sel.Role
 	case sel.ID != "":
 		return "id", sel.ID
 	case sel.TextRegex != "":
@@ -477,7 +442,7 @@ func jsSelectorTypeValue(sel flow.Selector) (string, string) {
 		}
 		return "text", sel.Text
 	default:
-		return "text", ""
+		return "", ""
 	}
 }
 
@@ -1041,8 +1006,7 @@ func (d *Driver) waitUntilNotVisible(sel flow.Selector, timeoutMs int) *core.Com
 				selectorType, selectorValue, timeoutMs).ByPromise(),
 		)
 		if err != nil {
-			// JS eval failed (page navigated, etc.) — element is gone
-			return successResult(fmt.Sprintf("Element %s is no longer visible", desc), nil)
+			return errorResult(err, fmt.Sprintf("Could not check whether %s is visible", desc))
 		}
 		if result.Value.Bool() {
 			return successResult(fmt.Sprintf("Element %s is no longer visible", desc), nil)
@@ -1057,7 +1021,10 @@ func (d *Driver) waitUntilNotVisible(sel flow.Selector, timeoutMs int) *core.Com
 	deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
 	for time.Now().Before(deadline) {
 		_, info, err := d.findElementOnce(sel)
-		if err != nil || info == nil || !info.Visible {
+		if err != nil && !errors.Is(err, flow.ErrNoMatch) {
+			return errorResult(err, fmt.Sprintf("Could not check whether %s is visible", desc))
+		}
+		if err != nil || !info.Visible {
 			return successResult(fmt.Sprintf("Element %s is no longer visible", desc), nil)
 		}
 		time.Sleep(100 * time.Millisecond)

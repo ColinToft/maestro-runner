@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
+	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 )
 
 // Client communicates with UIAutomator2 server.
@@ -137,6 +138,10 @@ func (c *Client) request(method, path string, body interface{}) ([]byte, error) 
 			if errVal, ok := errResp.Value.(map[string]interface{}); ok {
 				errMsg, _ := errVal["message"].(string)
 				errType, _ := errVal["error"].(string)
+				// The W3C "no such element" answer is the one no-match.
+				if errType == "no such element" {
+					return nil, fmt.Errorf("%s: %s: %w", errType, errMsg, flow.ErrNoMatch)
+				}
 				return nil, fmt.Errorf("%s: %s", errType, errMsg)
 			}
 		}

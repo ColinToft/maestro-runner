@@ -21,6 +21,7 @@ type ParsedElement struct {
 	Bounds      core.Bounds
 	Enabled     bool
 	Selected    bool
+	Checked     bool
 	Focused     bool
 	Displayed   bool
 	Clickable   bool
@@ -80,6 +81,8 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 						elem.Enabled = attr.Value == "true"
 					case "selected":
 						elem.Selected = attr.Value == "true"
+					case "checked":
+						elem.Checked = attr.Value == "true"
 					case "focused":
 						elem.Focused = attr.Value == "true"
 					case "displayed":
@@ -211,6 +214,11 @@ func matchesSelector(elem *ParsedElement, sel flow.Selector) bool {
 		}
 	}
 
+	// css names the class, as the UiAutomator className strategy reads it.
+	if sel.CSS != "" && elem.ClassName != sel.CSS {
+		return false
+	}
+
 	// Size matching with tolerance
 	if sel.Width > 0 || sel.Height > 0 {
 		tolerance := sel.Tolerance
@@ -235,8 +243,7 @@ func matchesSelector(elem *ParsedElement, sel flow.Selector) bool {
 	if sel.Focused != nil && elem.Focused != *sel.Focused {
 		return false
 	}
-	if sel.Checked != nil && elem.Selected != *sel.Checked {
-		// checked maps to selected in Android
+	if sel.Checked != nil && elem.Checked != *sel.Checked {
 		return false
 	}
 
@@ -529,30 +536,6 @@ func DeepestMatchingElement(elements []*ParsedElement) *ParsedElement {
 	return deepest
 }
 
-// SelectByIndex picks an element from candidates using the selector's index.
-// If index is specified, picks the Nth candidate (supports negative indexing from end).
-// If index is out of range, defaults to first element.
-// If no index, returns DeepestMatchingElement (or first if nil).
-func SelectByIndex(candidates []*ParsedElement, index string) *ParsedElement {
-	if index != "" {
-		idx := 0
-		if i, err := strconv.Atoi(index); err == nil {
-			if i < 0 {
-				i = len(candidates) + i
-			}
-			if i >= 0 && i < len(candidates) {
-				idx = i
-			}
-		}
-		return candidates[idx]
-	}
-	selected := DeepestMatchingElement(candidates)
-	if selected == nil {
-		return candidates[0]
-	}
-	return selected
-}
-
 // SortClickableFirst reorders elements to prioritize clickable ones.
 // Clickable elements come first, maintaining relative order within each group.
 func SortClickableFirst(elements []*ParsedElement) []*ParsedElement {
@@ -629,4 +612,39 @@ func GetClickableElement(elem *ParsedElement) *ParsedElement {
 
 	// No clickable parent found - return original element
 	return elem
+}
+
+// pageTree is a parsed page source as flow.Resolve reads it.
+type pageTree []*ParsedElement
+
+func (t pageTree) Match(sel flow.Selector) []*ParsedElement { return FilterBySelector(t, sel) }
+
+func (t pageTree) ContainsDescendants(candidates []*ParsedElement, descendants []*flow.Selector) []*ParsedElement {
+	return FilterContainsDescendants(candidates, t, descendants)
+}
+
+// Pick prefers clickable candidates, then the deepest one when no index is set.
+func (t pageTree) Pick(candidates []*ParsedElement, index string) (*ParsedElement, error) {
+	return flow.SelectByIndex(SortClickableFirst(candidates), index, DeepestMatchingElement)
+}
+
+func (t pageTree) Relate(candidates []*ParsedElement, anchor *ParsedElement, r flow.Relation) []*ParsedElement {
+	switch r {
+	case flow.RelBelow:
+		return FilterBelow(candidates, anchor)
+	case flow.RelAbove:
+		return FilterAbove(candidates, anchor)
+	case flow.RelLeftOf:
+		return FilterLeftOf(candidates, anchor)
+	case flow.RelRightOf:
+		return FilterRightOf(candidates, anchor)
+	case flow.RelChildOf:
+		return FilterChildOf(candidates, anchor)
+	case flow.RelContainsChild:
+		return FilterContainsChild(candidates, anchor)
+	case flow.RelInsideOf:
+		return FilterInsideOf(candidates, anchor)
+	default:
+		panic(fmt.Sprintf("devicelab: unknown relation %d", r))
+	}
 }

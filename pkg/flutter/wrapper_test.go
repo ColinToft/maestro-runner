@@ -1,6 +1,7 @@
 package flutter
 
 import (
+	"reflect"
 	"context"
 	"fmt"
 	"testing"
@@ -13,6 +14,7 @@ import (
 type mockDriver struct {
 	executeFunc func(step flow.Step) *core.CommandResult
 	lastStep    flow.Step
+	readable    map[string]bool
 }
 
 func (m *mockDriver) Execute(step flow.Step) *core.CommandResult {
@@ -30,6 +32,9 @@ func (m *mockDriver) GetPlatformInfo() *core.PlatformInfo    { return &core.Plat
 func (m *mockDriver) SetFindTimeout(ms int)                  {}
 func (m *mockDriver) SetWaitForIdleTimeout(ms int) error     { return nil }
 func (m *mockDriver) SetContext(context.Context)              {}
+func (m *mockDriver) UnreadableFields(sel flow.Selector) []string {
+	return flow.TreeFieldsOutside(sel, m.readable)
+}
 
 func TestFlutterDriver_PassThrough_Success(t *testing.T) {
 	inner := &mockDriver{
@@ -372,6 +377,59 @@ func TestFlutterDriver_PassThrough_Screenshot(t *testing.T) {
 	}
 	if data != nil {
 		t.Errorf("expected nil data")
+	}
+}
+
+// The wrapper leaves unread what its inner driver leaves unread.
+func TestFlutterDriver_UnreadableFieldsAreInner(t *testing.T) {
+	yes := true
+	inner := &mockDriver{readable: flow.SelectorFieldSet("text", "checked")}
+	got := (&FlutterDriver{inner: inner}).UnreadableFields(flow.Selector{Text: "a", Checked: &yes, ID: "b", Focused: &yes})
+	if want := []string{"id", "focused"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("UnreadableFields() = %v, want the inner driver's %v", got, want)
+	}
+}
+
+// A selector setting a field beyond text and id never falls back to the VM
+// Service, which would match it on text or id alone.
+func TestFlutterDriver_FallbackOnlyForTextAndID(t *testing.T) {
+	semanticsDump := `SemanticsNode#0
+ Rect.fromLTRB(0.0, 0.0, 411.4, 890.3)
+ scaled by 1.0x
+ ├─SemanticsNode#1
+   Rect.fromLTRB(100.0, 200.0, 300.0, 250.0)
+   label: "Login"
+   identifier: "login_button"
+`
+	no := false
+	for _, sel := range []flow.Selector{
+		{Text: "Login", Enabled: &no},
+		{ID: "login_button", Index: "1"},
+		{Text: "Login", Below: &flow.Selector{Text: "Header"}},
+	} {
+		var tapped bool
+		inner := &mockDriver{
+			executeFunc: func(step flow.Step) *core.CommandResult {
+				if _, ok := step.(*flow.TapOnPointStep); ok {
+					tapped = true
+					return core.SuccessResult("tapped at point", nil)
+				}
+				return core.ErrorResult(fmt.Errorf("element not found"), "")
+			},
+		}
+		wsURL, cleanup := startMockVMService(t, semanticsDump)
+		client, err := Connect(wsURL)
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		fd := &FlutterDriver{inner: inner, client: client, findTimeoutMs: 1500}
+		step := &flow.TapOnStep{Selector: sel}
+		step.StepType = flow.StepTapOn
+		if result := fd.Execute(step); result.Success || tapped {
+			t.Errorf("%s: fell back to the VM Service (success=%v, tapped=%v)", sel.Describe(), result.Success, tapped)
+		}
+		client.Close()
+		cleanup()
 	}
 }
 

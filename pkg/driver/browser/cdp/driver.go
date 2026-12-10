@@ -70,8 +70,6 @@ type Driver struct {
 	consoleLogs []ConsoleEntry
 	consoleMu   sync.Mutex
 
-	// Selector validation dedup
-	warnedFields map[string]bool
 
 	closeOnce sync.Once
 	closeErr  error
@@ -167,7 +165,6 @@ func New(cfg Config) (*Driver, error) {
 		dialogCh:      make(chan *proto.PageJavascriptDialogOpening, 10),
 		stopCh:        make(chan struct{}),
 		tabLabels:     make(map[string]*rod.Page),
-		warnedFields:  make(map[string]bool),
 	}
 
 	// Start background handlers
@@ -643,6 +640,18 @@ func (d *Driver) GetState() *core.StateSnapshot {
 		Orientation:   orientation,
 		ClipboardText: d.clipboard,
 	}
+}
+
+// readableFields are the selector fields the browser finder matches.
+var readableFields = flow.SelectorFieldSet(
+	"text", "id", "css", "enabled", "selected", "checked", "focused",
+	"placeholder", "role", "textContains", "href", "alt", "title",
+	"name", "testId", "textRegex", "index",
+)
+
+// UnreadableFields implements core.Driver: any field outside readableFields, in any combination.
+func (d *Driver) UnreadableFields(sel flow.Selector) []string {
+	return flow.TreeFieldsOutside(sel, readableFields)
 }
 
 // GetPlatformInfo returns platform information.

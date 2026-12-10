@@ -1,6 +1,7 @@
 package appium
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
@@ -105,6 +106,29 @@ func TestParseIOSPageSourceSelectedFromTraits(t *testing.T) {
 		}
 		if seg.Selected != c.want {
 			t.Errorf("%s: Selected = %v, want %v", c.attrs, seg.Selected, c.want)
+		}
+	}
+}
+
+// An Android element's checked: is matched on its checked attribute alone,
+// never on selected.
+func TestAndroidCheckedMatchesCheckedAttribute(t *testing.T) {
+	for _, checked := range []bool{true, false} {
+		for _, selected := range []bool{true, false} {
+			xml := fmt.Sprintf(`<hierarchy rotation="0"><android.widget.CheckBox text="box" bounds="[0,0][10,10]" checked="%v" selected="%v"/></hierarchy>`, checked, selected)
+			elements, platform, err := ParsePageSource(xml)
+			if err != nil || platform != "android" || len(elements) != 1 {
+				t.Fatalf("ParsePageSource = %d elements, %q, %v", len(elements), platform, err)
+			}
+			if elements[0].Checked != checked {
+				t.Errorf("checked=%v selected=%v: Checked = %v", checked, selected, elements[0].Checked)
+			}
+			for _, want := range []bool{true, false} {
+				got := len(FilterBySelector(elements, flow.Selector{Checked: boolPtr(want)}, "android")) == 1
+				if got != (want == checked) {
+					t.Errorf("checked=%v selected=%v: checked: %v matched = %v", checked, selected, want, got)
+				}
+			}
 		}
 	}
 }
@@ -574,39 +598,6 @@ func TestFilterContainsDescendants(t *testing.T) {
 	result2 := FilterContainsDescendants(containers, allElements, descendants2, "android")
 	if len(result2) != 0 {
 		t.Errorf("Expected 0 containers (missing descendant), got %d", len(result2))
-	}
-}
-
-func TestSelectByIndex(t *testing.T) {
-	candidates := []*ParsedElement{
-		{Text: "First", Depth: 1},
-		{Text: "Second", Depth: 3}, // deepest
-		{Text: "Third", Depth: 2},
-	}
-
-	tests := []struct {
-		name     string
-		index    string
-		expected string
-	}{
-		{"no index returns deepest", "", "Second"},
-		{"index 0 returns first", "0", "First"},
-		{"index 1 returns second", "1", "Second"},
-		{"index 2 returns third", "2", "Third"},
-		{"index -1 returns last", "-1", "Third"},
-		{"index -2 returns second", "-2", "Second"},
-		{"out of range defaults to first", "99", "First"},
-		{"negative out of range defaults to first", "-99", "First"},
-		{"non-numeric defaults to first", "abc", "First"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := SelectByIndex(candidates, tt.index)
-			if got.Text != tt.expected {
-				t.Errorf("SelectByIndex(index=%q) = %q, want %q", tt.index, got.Text, tt.expected)
-			}
-		})
 	}
 }
 

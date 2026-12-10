@@ -2,8 +2,10 @@ package maestro
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
+	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 	"github.com/devicelab-dev/maestro-runner/pkg/uiautomator2"
 )
 
@@ -72,6 +74,37 @@ func TestAdapterFindElementError(t *testing.T) {
 	_, err := adapter.FindElement("id", "missing")
 	if err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// TestAdapterFindIsNoMatchOnlyWhenTheAgentSaysElementNotFound: every find RPC wraps flow.ErrNoMatch for that answer alone.
+func TestAdapterFindIsNoMatchOnlyWhenTheAgentSaysElementNotFound(t *testing.T) {
+	cases := []struct {
+		message string
+		noMatch bool
+	}{
+		{"Element not found: id=missing", true},
+		{"element not found", true},
+		{"Element not found in any of 2 strategies", true},
+		{"Stale element: 12", false},
+		{"Invalid selector: new UiSelector(", false},
+	}
+	for _, c := range cases {
+		adapter, cleanup := adapterWithMock(t, func(req Request) interface{} {
+			return &ErrorPayload{Code: "handler_error", Message: c.message}
+		})
+		finds := map[string]func() error{
+			"FindElement":  func() error { _, err := adapter.FindElement("id", "x"); return err },
+			"FindAndClick": func() error { _, err := adapter.FindAndClick("id", "x"); return err },
+			"FindFirstOf":  func() error { _, err := adapter.FindFirstOf([]string{"id", "x"}); return err },
+		}
+		for name, find := range finds {
+			err := find()
+			if err == nil || errors.Is(err, flow.ErrNoMatch) != c.noMatch {
+				t.Errorf("%s on %q: %v, want noMatch=%v", name, c.message, err, c.noMatch)
+			}
+		}
+		cleanup()
 	}
 }
 

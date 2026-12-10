@@ -22,7 +22,6 @@ type ParsedElement struct {
 	Enabled          bool
 	Displayed        bool // visible
 	Selected         bool
-	Focused          bool
 	Children         []*ParsedElement
 	Parent           *ParsedElement // parent element for clickable lookup
 	Depth            int
@@ -34,7 +33,7 @@ type ParsedElement struct {
 // - name: accessibility identifier
 // - label: accessibility label (visible text)
 // - value: current value
-// - enabled, visible, focused: states
+// - enabled, visible: states
 // - traits: UIAccessibilityTraits ("Selected, Button"), WDA's only selection
 // - x, y, width, height: bounds
 func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
@@ -87,8 +86,6 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 						elem.Displayed = attr.Value == "true"
 					case "traits":
 						elem.Selected = core.HasTrait(attr.Value, "Selected")
-					case "focused":
-						elem.Focused = attr.Value == "true"
 					case "placeholderValue":
 						elem.PlaceholderValue = attr.Value
 					case "x":
@@ -177,24 +174,6 @@ func FilterOutOfBounds(elements []*ParsedElement, screenWidth, screenHeight int)
 	return result
 }
 
-// HasVisibleDescendant reports whether any descendant of elem (any depth)
-// is marked visible. Used to rescue elements XCUITest reports as
-// visible="false" but which clearly host visible content — e.g. React
-// Native <View testID="..."> wrappers, which have no own visual content
-// so XCUITest can't classify them as visible even when on screen.
-// A hidden-screen container (no visible descendants) returns false.
-func HasVisibleDescendant(elem *ParsedElement) bool {
-	for _, child := range elem.Children {
-		if child.Displayed {
-			return true
-		}
-		if HasVisibleDescendant(child) {
-			return true
-		}
-	}
-	return false
-}
-
 // FilterBySelector filters elements by selector properties.
 func FilterBySelector(elements []*ParsedElement, sel flow.Selector) []*ParsedElement {
 	var result []*ParsedElement
@@ -243,9 +222,6 @@ func matchesSelector(elem *ParsedElement, sel flow.Selector) bool {
 		return false
 	}
 	if sel.Selected != nil && elem.Selected != *sel.Selected {
-		return false
-	}
-	if sel.Focused != nil && elem.Focused != *sel.Focused {
 		return false
 	}
 
@@ -499,30 +475,6 @@ func DeepestMatchingElement(elements []*ParsedElement) *ParsedElement {
 	return deepest
 }
 
-// SelectByIndex picks an element from candidates using the selector's index.
-// If index is specified, picks the Nth candidate (supports negative indexing from end).
-// If index is out of range, defaults to first element.
-// If no index, returns DeepestMatchingElement (or first if nil).
-func SelectByIndex(candidates []*ParsedElement, index string) *ParsedElement {
-	if index != "" {
-		idx := 0
-		if i, err := strconv.Atoi(index); err == nil {
-			if i < 0 {
-				i = len(candidates) + i
-			}
-			if i >= 0 && i < len(candidates) {
-				idx = i
-			}
-		}
-		return candidates[idx]
-	}
-	selected := DeepestMatchingElement(candidates)
-	if selected == nil {
-		return candidates[0]
-	}
-	return selected
-}
-
 // isClickableType checks if an iOS element type is typically clickable/interactive.
 // This mimics Maestro's smart element selection for iOS.
 func isClickableType(elemType string) bool {
@@ -644,5 +596,40 @@ func sortByDistanceXReverse(elements []*ParsedElement, refX int) {
 				elements[i], elements[j] = elements[j], elements[i]
 			}
 		}
+	}
+}
+
+// pageTree is a parsed page source as flow.Resolve reads it.
+type pageTree []*ParsedElement
+
+func (t pageTree) Match(sel flow.Selector) []*ParsedElement { return FilterBySelector(t, sel) }
+
+func (t pageTree) ContainsDescendants(candidates []*ParsedElement, descendants []*flow.Selector) []*ParsedElement {
+	return FilterContainsDescendants(candidates, t, descendants)
+}
+
+// Pick prefers clickable candidates, then the deepest one when no index is set.
+func (t pageTree) Pick(candidates []*ParsedElement, index string) (*ParsedElement, error) {
+	return flow.SelectByIndex(SortClickableFirst(candidates), index, DeepestMatchingElement)
+}
+
+func (t pageTree) Relate(candidates []*ParsedElement, anchor *ParsedElement, r flow.Relation) []*ParsedElement {
+	switch r {
+	case flow.RelBelow:
+		return FilterBelow(candidates, anchor)
+	case flow.RelAbove:
+		return FilterAbove(candidates, anchor)
+	case flow.RelLeftOf:
+		return FilterLeftOf(candidates, anchor)
+	case flow.RelRightOf:
+		return FilterRightOf(candidates, anchor)
+	case flow.RelChildOf:
+		return FilterChildOf(candidates, anchor)
+	case flow.RelContainsChild:
+		return FilterContainsChild(candidates, anchor)
+	case flow.RelInsideOf:
+		return FilterInsideOf(candidates, anchor)
+	default:
+		panic(fmt.Sprintf("wda: unknown relation %d", r))
 	}
 }

@@ -1,6 +1,8 @@
 package flow
 
 import (
+	"reflect"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -655,8 +657,8 @@ func TestSelector_HasNonZeroIndex(t *testing.T) {
 		{"positive index", "1", true},
 		{"negative index", "-1", true},
 		{"large index", "99", true},
-		{"non-numeric index", "abc", false},
-		{"variable reference", "${idx}", false},
+		{"non-numeric index", "abc", true},
+		{"variable reference", "${idx}", true},
 	}
 
 	for _, tt := range tests {
@@ -670,44 +672,36 @@ func TestSelector_HasNonZeroIndex(t *testing.T) {
 	}
 }
 
-func TestSelector_EffectiveNth(t *testing.T) {
+// nth: is index: under its web name: parsing folds it into Index, and a
+// selector that sets both, or a negative nth:, does not parse.
+func TestNthParsesAsTheOneIndex(t *testing.T) {
 	tests := []struct {
-		name  string
-		index string
-		nth   int
-		want  int
+		yaml      string
+		wantIndex string
+		wantErr   bool
 	}{
-		{name: "both unset", want: 0},
-		{name: "nth set, no index", nth: 2, want: 2},
-		{name: "index set as string, no nth", index: "3", want: 3},
-		{name: "index set with whitespace", index: "  4  ", want: 4},
-		{name: "both set: nth wins", nth: 5, index: "9", want: 5},
-		{name: "index zero, nth zero", index: "0", nth: 0, want: 0},
-		{name: "negative index treated as 0", index: "-1", want: 0},
-		{name: "non-numeric index treated as 0", index: "abc", want: 0},
-		{name: "variable reference treated as 0", index: "${idx}", want: 0},
+		{yaml: "text: a", wantIndex: ""},
+		{yaml: "{text: a, nth: 0}", wantIndex: "0"},
+		{yaml: "{text: a, nth: 2}", wantIndex: "2"},
+		{yaml: "{text: a, index: 3}", wantIndex: "3"},
+		{yaml: "{text: a, index: -1}", wantIndex: "-1"},
+		{yaml: "{text: a, nth: -1}", wantErr: true},
+		{yaml: "{text: a, nth: 1, index: 2}", wantErr: true},
+		{yaml: "{text: a, nth: 0, index: 0}", wantErr: true},
+		{yaml: "{text: a, below: {text: b, nth: -2}}", wantErr: true},
+		{yaml: "{text: a, below: {text: b, nth: 1, index: 1}}", wantErr: true},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			s := Selector{Nth: tt.nth, Index: tt.index}
-			if got := s.EffectiveNth(); got != tt.want {
-				t.Errorf("EffectiveNth() = %d, want %d", got, tt.want)
+		t.Run(tt.yaml, func(t *testing.T) {
+			var s Selector
+			err := yaml.Unmarshal([]byte(tt.yaml), &s)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Unmarshal error = %v, want error %v", err, tt.wantErr)
+			}
+			if !tt.wantErr && s.Index != tt.wantIndex {
+				t.Errorf("Index = %q, want %q", s.Index, tt.wantIndex)
 			}
 		})
-	}
-}
-
-// TestSelector_WebSupportsIndex guards the parity behavior reported in #67:
-// flows that use `index: N` (the mobile-style spelling) on a web selector
-// should not be flagged as unsupported. Regression in this list is what
-// caused upstream-Maestro flows to silently tap the wrong element on web.
-func TestSelector_WebSupportsIndex(t *testing.T) {
-	s := &Selector{Text: "Help", Index: "1"}
-	unsupported := CheckUnsupportedFields(s, "web")
-	for _, f := range unsupported {
-		if f == "index" {
-			t.Errorf("CheckUnsupportedFields(web) reported %q as unsupported; should be allowed (#67)", f)
-		}
 	}
 }
 
@@ -819,8 +813,8 @@ css: ".item"
 nth: 2
 `,
 			validate: func(t *testing.T, s *Selector) {
-				if s.Nth != 2 {
-					t.Errorf("got Nth=%d, want 2", s.Nth)
+				if s.Index != "2" {
+					t.Errorf("got Index=%q, want 2", s.Index)
 				}
 				if s.CSS != ".item" {
 					t.Errorf("got CSS=%q, want .item", s.CSS)
@@ -938,7 +932,6 @@ func TestSelector_IsEmpty_NewFields(t *testing.T) {
 		{name: "name set", selector: Selector{Name: "email"}, expected: false},
 		{name: "testId set", selector: Selector{TestID: "btn"}, expected: false},
 		{name: "textRegex set", selector: Selector{TextRegex: ".*"}, expected: false},
-		{name: "only nth set - still empty", selector: Selector{Nth: 1}, expected: true},
 	}
 
 	for _, tt := range tests {
@@ -951,107 +944,88 @@ func TestSelector_IsEmpty_NewFields(t *testing.T) {
 	}
 }
 
-func TestCheckUnsupportedFields(t *testing.T) {
+// TreeFieldsOutside names, once each, every field outside the readable set
+// that the selector or a relative selector nested in it sets.
+func TestTreeFieldsOutsideNamesEveryUnreadFieldInTheTree(t *testing.T) {
+	readable := SelectorFieldSet("text", "id", "childOf", "below", "containsDescendants")
 	tests := []struct {
 		name        string
 		selector    Selector
-		platform    string
+		readable    map[string]bool
 		unsupported []string
 	}{
-		{
-			name:        "text on android - supported",
-			selector:    Selector{Text: "Login"},
-			platform:    "android",
-			unsupported: nil,
-		},
-		{
-			name:        "placeholder on android - unsupported",
-			selector:    Selector{Placeholder: "Search"},
-			platform:    "android",
-			unsupported: []string{"placeholder"},
-		},
-		{
-			name:        "placeholder on web - supported",
-			selector:    Selector{Placeholder: "Search"},
-			platform:    "web",
-			unsupported: nil,
-		},
-		{
-			name:        "css on ios - unsupported",
-			selector:    Selector{CSS: "#login"},
-			platform:    "ios",
-			unsupported: []string{"css"},
-		},
-		{
-			name:        "checked on ios - unsupported",
-			selector:    Selector{Checked: boolPtr(true)},
-			platform:    "ios",
-			unsupported: []string{"checked"},
-		},
-		{
-			name:        "width on web - unsupported",
-			selector:    Selector{Width: 100},
-			platform:    "web",
-			unsupported: []string{"width"},
-		},
-		{
-			name:        "multiple unsupported on web",
-			selector:    Selector{Width: 100, Height: 50, Tolerance: 5},
-			platform:    "web",
-			unsupported: []string{"width", "height", "tolerance"},
-		},
-		{
-			name:        "relative selector on web - unsupported",
-			selector:    Selector{Below: &Selector{Text: "Header"}},
-			platform:    "web",
-			unsupported: []string{"below"},
-		},
-		{
-			name:        "role on web - supported",
-			selector:    Selector{Role: "button"},
-			platform:    "web",
-			unsupported: nil,
-		},
-		{
-			name:        "testId on web - supported",
-			selector:    Selector{TestID: "submit"},
-			platform:    "web",
-			unsupported: nil,
-		},
-		{
-			name:        "unknown platform - no warnings",
-			selector:    Selector{Placeholder: "Search"},
-			platform:    "unknown",
-			unsupported: nil,
-		},
-		{
-			name:        "empty selector - no warnings",
-			selector:    Selector{},
-			platform:    "android",
-			unsupported: nil,
-		},
-		{
-			name:        "traits on any platform - unsupported everywhere",
-			selector:    Selector{Traits: "button"},
-			platform:    "android",
-			unsupported: []string{"traits"},
-		},
+		{"every field readable", Selector{Text: "Login", ID: "a"}, readable, nil},
+		{"empty selector", Selector{}, readable, nil},
+		{"one unread field", Selector{Text: "Login", Placeholder: "Search"}, readable, []string{"placeholder"}},
+		{"several, in field order", Selector{Tolerance: 5, Width: 100, Height: 50}, readable, []string{"width", "height", "tolerance"}},
+		{"a relative selector the set lacks", Selector{Above: &Selector{Text: "Header"}}, readable, []string{"above"}},
+		{"inside a relative selector", Selector{ID: "row", ChildOf: &Selector{ID: "list", Checked: boolPtr(true)}}, readable, []string{"checked"}},
+		{"inside containsDescendants", Selector{ID: "row", ContainsDescendants: []*Selector{{ID: "a"}, {ID: "b", Focused: boolPtr(false)}}}, readable, []string{"focused"}},
+		{"two levels deep", Selector{ID: "a", Below: &Selector{ID: "b", ChildOf: &Selector{ID: "c", Selected: boolPtr(true)}}}, readable, []string{"selected"}},
+		{"set at two depths, named once", Selector{Checked: boolPtr(true), Below: &Selector{Checked: boolPtr(false)}}, readable, []string{"checked"}},
+		{"empty set reads nothing", Selector{Text: "Login", Index: "1"}, map[string]bool{}, []string{"text", "index"}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := CheckUnsupportedFields(&tt.selector, tt.platform)
-			if len(got) != len(tt.unsupported) {
-				t.Errorf("CheckUnsupportedFields()=%v, want %v", got, tt.unsupported)
-				return
-			}
-			for i, field := range got {
-				if field != tt.unsupported[i] {
-					t.Errorf("CheckUnsupportedFields()[%d]=%q, want %q", i, field, tt.unsupported[i])
-				}
+			if got := TreeFieldsOutside(tt.selector, tt.readable); !reflect.DeepEqual(got, tt.unsupported) {
+				t.Errorf("TreeFieldsOutside()=%v, want %v", got, tt.unsupported)
 			}
 		})
 	}
+}
+
+// The driver judges each top-level selector whole: it is asked once per
+// selector, anchors attached, and never of an anchor alone.
+func TestUnsupportedFieldsErrorAsksOncePerTopLevelSelector(t *testing.T) {
+	anchor := &Selector{Text: "b"}
+	step := &SwipeStep{Selector: &Selector{ID: "a", Below: anchor}, To: &Selector{ID: "c"}}
+	var asked []Selector
+	err := UnsupportedFieldsError(step, func(s Selector) []string { asked = append(asked, s); return nil }, func(Condition) bool { return false })
+	if err != nil {
+		t.Fatalf("UnsupportedFieldsError = %v, want nil", err)
+	}
+	if len(asked) != 2 || asked[0].ID != "a" || asked[0].Below != anchor || asked[1].ID != "c" {
+		t.Errorf("asked of %+v, want the two top-level selectors, anchors attached", asked)
+	}
+}
+
+// SetFields names a selector's own set fields in field order; OnlyFields holds
+// when every one of them is among the fields given.
+func TestSetFieldsAndOnlyFields(t *testing.T) {
+	sel := Selector{Role: "button", Text: "Save", CSS: ".b", Below: &Selector{ID: "x"}}
+	if got, want := SetFields(sel), []string{"text", "css", "role", "below"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("SetFields = %v, want %v", got, want)
+	}
+	if got := SetFields(Selector{}); got != nil {
+		t.Errorf("SetFields(empty) = %v, want nil", got)
+	}
+	for _, c := range []struct {
+		sel    Selector
+		fields []string
+		want   bool
+	}{
+		{Selector{Text: "Save"}, []string{"text"}, true},
+		{Selector{Text: "Save", Enabled: boolPtr(true)}, []string{"text", "enabled"}, true},
+		{Selector{Text: "Save", Enabled: boolPtr(true)}, []string{"text"}, false},
+		{Selector{Text: "Save", Width: 5}, []string{"text", "enabled"}, false},
+		{Selector{Text: "Save", Below: &Selector{ID: "x"}}, []string{"text"}, false},
+		{Selector{}, []string{"text"}, true},
+	} {
+		if got := OnlyFields(c.sel, c.fields...); got != c.want {
+			t.Errorf("OnlyFields(%v, %v) = %v, want %v", SetFields(c.sel), c.fields, got, c.want)
+		}
+	}
+}
+
+// SelectorFieldSet refuses a name that is no selector field.
+func TestSelectorFieldSetPanicsOnUnknownName(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("SelectorFieldSet(\"testID\") did not panic")
+		}
+	}()
+	SelectorFieldSet("text", "testID")
 }
 
 func TestExtractSelectors(t *testing.T) {
@@ -1126,14 +1100,19 @@ func TestExtractSelectors(t *testing.T) {
 			expected: 1,
 		},
 		{
-			name:     "AssertConditionStep with visible",
-			step:     &AssertConditionStep{Condition: Condition{Visible: &Selector{Text: "OK"}}},
-			expected: 1,
+			name:     "AssertConditionStep: its condition is StepConditions'",
+			step:     &AssertConditionStep{Condition: Condition{Visible: &Selector{Text: "OK"}, NotVisible: &Selector{Text: "Error"}}},
+			expected: 0,
 		},
 		{
-			name:     "AssertConditionStep with both",
-			step:     &AssertConditionStep{Condition: Condition{Visible: &Selector{Text: "OK"}, NotVisible: &Selector{Text: "Error"}}},
-			expected: 2,
+			name:     "RepeatStep: its while is StepConditions'",
+			step:     &RepeatStep{While: Condition{Visible: &Selector{Text: "More"}, NotVisible: &Selector{Text: "End"}}},
+			expected: 0,
+		},
+		{
+			name:     "RepeatStep without while",
+			step:     &RepeatStep{Times: "3"},
+			expected: 0,
 		},
 		{
 			name:     "LaunchAppStep - no selector",
@@ -1154,4 +1133,40 @@ func TestExtractSelectors(t *testing.T) {
 
 func boolPtr(b bool) *bool {
 	return &b
+}
+
+// UnsupportedFieldsError refuses a step when any selector it carries sets a
+// field outside the readable set, and only then; a condition ruled out by its
+// platform: key is not read.
+func TestUnsupportedFieldsError(t *testing.T) {
+	yes := true
+	readable := SelectorFieldSet("text", "id", "selected")
+	onIOS := func(c Condition) bool { return c.Platform != "" && c.Platform != "iOS" }
+	cases := []struct {
+		name    string
+		step    Step
+		refused bool
+	}{
+		{"readable fields", &TapOnStep{Selector: Selector{ID: "a", Selected: &yes}}, false},
+		{"unread field", &TapOnStep{Selector: Selector{ID: "a", Checked: &yes}}, true},
+		{"swipe to: selector", &SwipeStep{Selector: &Selector{ID: "a"}, To: &Selector{ID: "b", Focused: &yes}}, true},
+		{"condition notVisible", &AssertConditionStep{Condition: Condition{NotVisible: &Selector{Placeholder: "Search"}}}, true},
+		{"step without selectors", &BackStep{}, false},
+		{"repeat while", &RepeatStep{While: Condition{Visible: &Selector{ID: "a", Focused: &yes}}}, true},
+		{"runFlow when", &RunFlowStep{When: &Condition{NotVisible: &Selector{ID: "a", Checked: &yes}}}, true},
+		{"assertCondition ruled out", &AssertConditionStep{Condition: Condition{Platform: "Android", Visible: &Selector{ID: "a", Checked: &yes}}}, false},
+		{"runFlow when ruled out", &RunFlowStep{When: &Condition{Platform: "Android", Visible: &Selector{ID: "a", Checked: &yes}}}, false},
+		{"repeat while ruled out", &RepeatStep{While: Condition{Platform: "Android", NotVisible: &Selector{ID: "a", Checked: &yes}}}, false},
+		{"assertCondition on its platform", &AssertConditionStep{Condition: Condition{Platform: "iOS", Visible: &Selector{ID: "a", Checked: &yes}}}, true},
+		{"runFlow when on its platform", &RunFlowStep{When: &Condition{Platform: "iOS", Visible: &Selector{ID: "a", Checked: &yes}}}, true},
+	}
+	for _, c := range cases {
+		err := UnsupportedFieldsError(c.step, func(s Selector) []string { return TreeFieldsOutside(s, readable) }, onIOS)
+		if (err != nil) != c.refused {
+			t.Errorf("%s: refused = %v, want %v (%v)", c.name, err != nil, c.refused, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "cannot read") {
+			t.Errorf("%s: error %q does not say what it cannot read", c.name, err)
+		}
+	}
 }

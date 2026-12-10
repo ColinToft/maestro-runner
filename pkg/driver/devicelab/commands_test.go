@@ -1,8 +1,6 @@
 package devicelab
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -21,7 +19,7 @@ type mockDeviceLabClient struct {
 }
 
 func (m *mockDeviceLabClient) FindElement(strategy, selector string) (*uiautomator2.Element, error) {
-	return nil, fmt.Errorf("element not found")
+	return nil, fmt.Errorf("element not found: %w", flow.ErrNoMatch)
 }
 func (m *mockDeviceLabClient) FindAndClick(strategy, selector string) (*uiautomator2.Element, error) {
 	m.findClickCalls++
@@ -187,35 +185,6 @@ func TestIsElementOnScreen(t *testing.T) {
 			info := &core.ElementInfo{Bounds: tt.bounds}
 			if got := isElementOnScreen(info, 1080, 2400); got != tt.want {
 				t.Errorf("isElementOnScreen(%v) = %v, want %v", tt.bounds, got, tt.want)
-			}
-		})
-	}
-}
-
-// TestIsElementNotFoundError covers the allowlist of "expected during scroll"
-// error messages — anything else should bail out the scroll loop immediately.
-func TestIsElementNotFoundError(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"context deadline", context.DeadlineExceeded, true},
-		{"wrapped deadline", fmt.Errorf("element 'x' not found: %w", context.DeadlineExceeded), true},
-		{"element not found", errors.New("element not found"), true},
-		{"no elements match", errors.New("no elements match selector"), true},
-		{"no such element", errors.New("no such element"), true},
-		{"could not be located", errors.New("an element could not be located on the page"), true},
-
-		{"connection refused", errors.New("dial tcp: connection refused"), false},
-		{"agent dead", errors.New("agent session closed unexpectedly"), false},
-		{"http 500", errors.New("server returned 500 internal server error"), false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := isElementNotFoundError(tt.err); got != tt.want {
-				t.Errorf("isElementNotFoundError(%q) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
 	}

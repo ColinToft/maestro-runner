@@ -106,6 +106,17 @@ func (d *Driver) GetState() *core.StateSnapshot {
 	return &core.StateSnapshot{}
 }
 
+// readableFields are the selector fields matchesSelector reads from the
+// runner's snapshot: no relative selectors, and no focused (hasFocus is tvOS-only).
+var readableFields = flow.SelectorFieldSet(
+	"text", "id", "width", "height", "tolerance", "enabled", "selected", "index",
+)
+
+// UnreadableFields implements core.Driver: any field outside readableFields, in any combination.
+func (d *Driver) UnreadableFields(sel flow.Selector) []string {
+	return flow.TreeFieldsOutside(sel, readableFields)
+}
+
 // GetPlatformInfo returns the cached PlatformInfo built during setup.
 func (d *Driver) GetPlatformInfo() *core.PlatformInfo { return d.info }
 

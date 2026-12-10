@@ -2,6 +2,9 @@
 package flow
 
 import (
+	"fmt"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -46,7 +49,6 @@ type Selector struct {
 	Name         string `yaml:"name"`         // Match by form field name attribute
 	TestID       string `yaml:"testId"`       // Match by data-testid attribute
 	TextRegex    string `yaml:"textRegex"`    // Match text by regex pattern
-	Nth          int    `yaml:"nth"`          // Pick Nth match (0-based) when multiple elements match
 
 	// Relative selectors
 	ChildOf             *Selector   `yaml:"childOf"`
@@ -96,7 +98,7 @@ type selectorRaw struct {
 	Name                  string      `yaml:"name"`
 	TestID                string      `yaml:"testId"`
 	TextRegex             string      `yaml:"textRegex"`
-	Nth                   int         `yaml:"nth"`
+	Nth                   *int        `yaml:"nth"`
 	ChildOf               *Selector   `yaml:"childOf"`
 	Below                 *Selector   `yaml:"below"`
 	Above                 *Selector   `yaml:"above"`
@@ -152,7 +154,6 @@ func (s *Selector) UnmarshalYAML(node *yaml.Node) error {
 	s.Name = raw.Name
 	s.TestID = raw.TestID
 	s.TextRegex = raw.TextRegex
-	s.Nth = raw.Nth
 	s.ChildOf = raw.ChildOf
 	s.Below = raw.Below
 	s.Above = raw.Above
@@ -172,6 +173,17 @@ func (s *Selector) UnmarshalYAML(node *yaml.Node) error {
 	s.WaitToSettleTimeoutMs = raw.WaitToSettleTimeoutMs
 	s.Timeout = raw.Timeout
 	s.Label = raw.Label
+
+	// nth: is the web spelling of index:, a match position from 0.
+	if raw.Nth != nil {
+		if raw.Index != "" {
+			return fmt.Errorf("selector sets both nth: and index:; set one")
+		}
+		if *raw.Nth < 0 {
+			return fmt.Errorf("nth: %d is negative; it counts matches from 0", *raw.Nth)
+		}
+		s.Index = strconv.Itoa(*raw.Nth)
+	}
 
 	// "element" is a shorthand for "text" (used in scrollUntilVisible, etc.)
 	if raw.Element != "" && s.Text == "" {
@@ -219,37 +231,14 @@ func (s *Selector) HasRelativeSelector() bool {
 		s.InsideOf != nil
 }
 
-// HasNonZeroIndex returns true if the selector has an index that is not zero.
-// Used to route element finding through page source (which returns all matches)
-// instead of native APIs (which return a single match).
+// HasNonZeroIndex reports whether the selector sets an index other than 0,
+// one only a finder that sees every match (and refuses a bad index) can read.
 func (s *Selector) HasNonZeroIndex() bool {
 	if s.Index == "" {
 		return false
 	}
-	idx, err := strconv.Atoi(s.Index)
-	return err == nil && idx != 0
-}
-
-// EffectiveNth returns the integer index to use when picking among multiple
-// matches, unifying the mobile-style `index` (string) and web-style `nth`
-// (int) selectors. When both are set, `nth` wins (it's already typed and was
-// the original web spelling). Negative or unparseable values are treated as 0.
-//
-// This lets the web driver accept the same `index: N` syntax that flows on
-// Android/iOS use, instead of forcing users to remember a separate `nth` field
-// per platform.
-func (s *Selector) EffectiveNth() int {
-	if s.Nth > 0 {
-		return s.Nth
-	}
-	if s.Index == "" {
-		return 0
-	}
-	idx, err := strconv.Atoi(strings.TrimSpace(s.Index))
-	if err != nil || idx < 0 {
-		return 0
-	}
-	return idx
+	idx, err := ParseIndex(s.Index)
+	return err != nil || idx != 0
 }
 
 // Describe returns a human-readable description.
@@ -316,37 +305,6 @@ func (s *Selector) DescribeQuoted() string {
 	}
 }
 
-// Per-platform supported selector fields.
-// Fields not in a platform's set will generate a warning when used.
-var platformSupportedFields = map[string]map[string]bool{
-	"android": {
-		"text": true, "id": true, "css": true,
-		"width": true, "height": true, "tolerance": true,
-		"enabled": true, "selected": true, "checked": true, "focused": true,
-		"index":   true,
-		"childOf": true, "below": true, "above": true,
-		"leftOf": true, "rightOf": true,
-		"containsChild": true, "containsDescendants": true, "insideOf": true,
-	},
-	"ios": {
-		"text": true, "id": true,
-		"width": true, "height": true, "tolerance": true,
-		"enabled": true, "selected": true, "focused": true,
-		"index":   true,
-		"childOf": true, "below": true, "above": true,
-		"leftOf": true, "rightOf": true,
-		"containsChild": true, "containsDescendants": true, "insideOf": true,
-	},
-	"web": {
-		"text": true, "id": true, "css": true,
-		"enabled": true, "selected": true, "checked": true, "focused": true,
-		"placeholder": true, "role": true, "textContains": true,
-		"href": true, "alt": true, "title": true,
-		"name": true, "testId": true, "textRegex": true,
-		"nth": true, "index": true,
-	},
-}
-
 // selectorFieldNames maps each selector field to its YAML tag name.
 // Only includes fields that are actual element-matching criteria (not inline step properties).
 type selectorField struct {
@@ -376,7 +334,6 @@ var selectorFields = []selectorField{
 	{"name", func(s *Selector) bool { return s.Name != "" }},
 	{"testId", func(s *Selector) bool { return s.TestID != "" }},
 	{"textRegex", func(s *Selector) bool { return s.TextRegex != "" }},
-	{"nth", func(s *Selector) bool { return s.Nth != 0 }},
 	{"childOf", func(s *Selector) bool { return s.ChildOf != nil }},
 	{"below", func(s *Selector) bool { return s.Below != nil }},
 	{"above", func(s *Selector) bool { return s.Above != nil }},
@@ -387,75 +344,155 @@ var selectorFields = []selectorField{
 	{"insideOf", func(s *Selector) bool { return s.InsideOf != nil }},
 }
 
-// CheckUnsupportedFields returns the names of selector fields that are set
-// but not supported on the given platform. The platform should be lowercase
-// ("android", "ios", "web"). Returns nil if all set fields are supported.
-func CheckUnsupportedFields(sel *Selector, platform string) []string {
-	supported := platformSupportedFields[strings.ToLower(platform)]
-	if supported == nil {
-		return nil // unknown platform — don't warn
-	}
-
-	var unsupported []string
+// SelectorFieldSet is the set of the named selector fields (YAML names), the
+// form in which a driver declares the fields it reads; it panics on a name that
+// is no selector field.
+func SelectorFieldSet(names ...string) map[string]bool {
+	known := make(map[string]bool, len(selectorFields))
 	for _, f := range selectorFields {
-		if f.IsSet(sel) && !supported[f.Name] {
-			unsupported = append(unsupported, f.Name)
-		}
+		known[f.Name] = true
 	}
-	return unsupported
+	set := make(map[string]bool, len(names))
+	for _, n := range names {
+		if !known[n] {
+			panic(fmt.Sprintf("flow: %q is not a selector field", n))
+		}
+		set[n] = true
+	}
+	return set
 }
 
-// ExtractSelectors returns every selector a step carries, the one list that
-// variable expansion and the unsupported-selector warning both read. Relative
-// selectors nested inside them are left to the reader. Returns nil for steps
-// without selectors.
-func ExtractSelectors(step Step) []*Selector {
-	var selectors []*Selector
-
-	addSel := func(s *Selector) {
-		if s == nil {
-			return
+// SetFields returns the fields sel itself sets, in field order; nested relative selectors are not entered.
+func SetFields(sel Selector) []string {
+	var set []string
+	for _, f := range selectorFields {
+		if f.IsSet(&sel) {
+			set = append(set, f.Name)
 		}
-		selectors = append(selectors, s)
 	}
+	return set
+}
 
+// TreeFieldsOutside returns, each once, the fields outside readable that sel
+// or a relative selector nested in it sets: the rule of a driver whose finders
+// read the same fields at every depth.
+func TreeFieldsOutside(sel Selector, readable map[string]bool) []string {
+	var outside []string
+	walkSelectors(&sel, func(s *Selector) {
+		for _, name := range SetFields(*s) {
+			if !readable[name] && !slices.Contains(outside, name) {
+				outside = append(outside, name)
+			}
+		}
+	})
+	return outside
+}
+
+// OnlyFields reports whether every field sel itself sets is one of fields: the guard of a fast path that reads only those.
+func OnlyFields(sel Selector, fields ...string) bool {
+	for _, name := range SetFields(sel) {
+		if !slices.Contains(fields, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// UnsupportedFieldsError is the one refusal for a step whose selectors set a
+// field the driver would ignore: unreadable judges each top-level selector,
+// anchors included, and a step it names any field of would otherwise run and
+// check less than it states. A condition that ruledOut excludes (its platform:
+// names another platform) never reads its selectors, so they are not refused.
+// Nil when the step may run.
+func UnsupportedFieldsError(step Step, unreadable func(Selector) []string, ruledOut func(Condition) bool) error {
+	sels := ExtractSelectors(step)
+	for _, c := range StepConditions(step) {
+		if !ruledOut(*c) {
+			sels = append(sels, c.Visible, c.NotVisible)
+		}
+	}
+	for _, sel := range sels {
+		if sel == nil {
+			continue
+		}
+		if fields := unreadable(*sel); len(fields) > 0 {
+			return fmt.Errorf("selector %s uses %s, which this driver cannot read", sel.Describe(), strings.Join(fields, ", "))
+		}
+	}
+	return nil
+}
+
+// StepConditions returns the conditions a step carries.
+func StepConditions(step Step) []*Condition {
 	switch s := step.(type) {
-	case *TapOnStep:
-		addSel(&s.Selector)
-	case *DoubleTapOnStep:
-		addSel(&s.Selector)
-	case *LongPressOnStep:
-		addSel(&s.Selector)
-	case *SwipeStep:
-		// From is not listed: the parser folds it into Selector.
-		addSel(s.Selector)
-		addSel(s.To)
-	case *ScrollUntilVisibleStep:
-		addSel(&s.Element)
-	case *InputTextStep:
-		addSel(&s.Selector)
-	case *CopyTextFromStep:
-		addSel(&s.Selector)
-	case *AssertVisibleStep:
-		addSel(&s.Selector)
-	case *AssertNotVisibleStep:
-		addSel(&s.Selector)
 	case *AssertConditionStep:
-		addSel(s.Condition.Visible)
-		addSel(s.Condition.NotVisible)
-	case *WaitUntilStep:
-		addSel(s.Visible)
-		addSel(s.NotVisible)
-	case *UploadFileStep:
-		addSel(&s.Selector)
-	case *TakeScreenshotStep:
-		addSel(s.CropOn)
+		return []*Condition{&s.Condition}
 	case *RunFlowStep:
 		if s.When != nil {
-			addSel(s.When.Visible)
-			addSel(s.When.NotVisible)
+			return []*Condition{s.When}
+		}
+	case *RepeatStep:
+		return []*Condition{&s.While}
+	}
+	return nil
+}
+
+// CopyStep returns a shallow copy of step, which must be a pointer to a struct.
+func CopyStep(step Step) Step {
+	v := reflect.ValueOf(step).Elem()
+	c := reflect.New(v.Type())
+	c.Elem().Set(v)
+	return c.Interface().(Step)
+}
+
+// ReplaceSelectors sets each selector step itself carries to f of it, the one
+// list of a step's own selectors; a condition's selectors are StepConditions'.
+func ReplaceSelectors(step Step, f func(*Selector) *Selector) {
+	ptr := func(p **Selector) {
+		if *p != nil {
+			*p = f(*p)
 		}
 	}
+	val := func(v *Selector) { *v = *f(v) }
+	switch s := step.(type) {
+	case *TapOnStep:
+		val(&s.Selector)
+	case *DoubleTapOnStep:
+		val(&s.Selector)
+	case *LongPressOnStep:
+		val(&s.Selector)
+	case *SwipeStep:
+		// From is not listed: the parser folds it into Selector.
+		ptr(&s.Selector)
+		ptr(&s.To)
+	case *ScrollUntilVisibleStep:
+		val(&s.Element)
+	case *InputTextStep:
+		val(&s.Selector)
+	case *CopyTextFromStep:
+		val(&s.Selector)
+	case *AssertVisibleStep:
+		val(&s.Selector)
+	case *AssertNotVisibleStep:
+		val(&s.Selector)
+	case *WaitUntilStep:
+		ptr(&s.Visible)
+		ptr(&s.NotVisible)
+	case *UploadFileStep:
+		val(&s.Selector)
+	case *TakeScreenshotStep:
+		ptr(&s.CropOn)
+	}
+}
 
+// ExtractSelectors returns the selectors step itself carries, those
+// ReplaceSelectors lists. Relative selectors nested inside them are left to the
+// reader. Returns nil for steps without selectors.
+func ExtractSelectors(step Step) []*Selector {
+	var selectors []*Selector
+	ReplaceSelectors(step, func(s *Selector) *Selector {
+		selectors = append(selectors, s)
+		return s
+	})
 	return selectors
 }

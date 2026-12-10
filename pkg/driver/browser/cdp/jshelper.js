@@ -87,7 +87,7 @@ window.__maestro = {
         }
       }
     }
-    if (!best) throw new Error('not found: ' + text);
+    if (!best) return null;
     var p = best;
     var bestBody = (best.ownerDocument && best.ownerDocument.body) || document.body;
     while (p && p !== bestBody) {
@@ -99,29 +99,49 @@ window.__maestro = {
     return best;
   },
 
-  // Find first element matching a CSS selector across same-origin frames.
-  // Used by Go finders as a fallback when the top-frame Rod lookup fails.
-  findByCSSAcrossFrames: function(selector) {
-    var docs = this._collectRoots();
-    for (var d = 0; d < docs.length; d++) {
-      try {
-        var el = docs[d].querySelector(selector);
-        if (el) return el;
-      } catch (e) {}
+  // The one rule per DOM selector field: 0 for an exact match, 1 for a
+  // substring one (id, href), -1 for none.
+  _fieldTier: function(el, field, v) {
+    switch (field) {
+      case 'css': return el.matches(v) ? 0 : -1;
+      case 'testId': return el.getAttribute('data-testid') === v ? 0 : -1;
+      case 'name': case 'placeholder': case 'alt': case 'title':
+        return el.getAttribute(field) === v ? 0 : -1;
+      case 'href': {
+        var h = el.getAttribute('href');
+        return h === v ? 0 : h !== null && h.indexOf(v) !== -1 ? 1 : -1;
+      }
+      case 'id':
+        if (el.id === v || el.getAttribute('data-testid') === v ||
+            el.getAttribute('name') === v || el.getAttribute('aria-label') === v) return 0;
+        return el.id.indexOf(v) !== -1 ? 1 : -1;
     }
-    throw new Error('not found: ' + selector);
+    throw new Error('unknown selector field: ' + field);
   },
 
-  // Two-stage cross-root text-index lookup. Step 1 enumerates all matches
-  // across same-origin frames + open shadow roots, stashes the requested
-  // element in _lastIndexedMatch, and returns the total match count by
-  // value. Step 2 retrieves the stashed element as a remote handle.
-  //
-  // The split is structural, not optional: rod.Eval(...).ByObject() can
-  // stall when the result is a JS null (no remote objectId to track), so
-  // we never request .ByObject() unless we know an element exists.
-  // (Issue #72.)
-  findByTextAt_count: function(text, index) {
+  // Elements of every same-origin root matching every field of fields
+  // ({field: value}), split by their worst tier, in document order.
+  findByFields: function(fields) {
+    var exact = [], partial = [];
+    var roots = this._collectRoots();
+    for (var r = 0; r < roots.length; r++) {
+      var all = roots[r].querySelectorAll('*');
+      for (var i = 0; i < all.length; i++) {
+        var tier = 0;
+        for (var f in fields) {
+          var t = this._fieldTier(all[i], f, fields[f]);
+          if (t < 0) { tier = -1; break; }
+          if (t > tier) tier = t;
+        }
+        if (tier === 0) exact.push(all[i]);
+        if (tier === 1) partial.push(all[i]);
+      }
+    }
+    return { exact: exact, partial: partial };
+  },
+
+  // Every element across same-origin roots matching text, for `text + index`.
+  findAllByText: function(text) {
     // Strict, semantic matching for `text + index`. An element matches only
     // when ALL of:
     //  * its own text (direct text-node children, no descendants), or its
@@ -166,12 +186,7 @@ window.__maestro = {
         }
       }
     }
-    this._lastIndexedMatch = matches[index] || null;
-    return matches.length;
-  },
-
-  findByTextAt_get: function() {
-    return this._lastIndexedMatch;
+    return matches;
   },
 
   // Visibility check: returns true if element is visible in the page.
@@ -330,75 +345,15 @@ window.__maestro = {
   _findMatchingElements: function(selectorType, selectorValue) {
     var docs = this._collectRoots();
     var results = [];
-    function pushAll(nodes) {
-      for (var i = 0; i < nodes.length; i++) results.push(nodes[i]);
-    }
-    var escaped = (selectorValue || '').replace(/"/g, '\\"');
-
     switch (selectorType) {
-      case 'css':
-        for (var d = 0; d < docs.length; d++) {
-          try { pushAll(docs[d].querySelectorAll(selectorValue)); } catch (e) {}
-        }
-        break;
-      case 'id': {
-        // Mirror the Go-side findByID cascade: #id → [data-testid] → [id*=]
-        // → [name=] → [aria-label=]. First strategy that hits in any frame wins.
-        var idCascade = [
-          function(doc) {
-            try { return doc.getElementById(selectorValue); } catch (e) { return null; }
-          },
-          function(doc) {
-            try { return doc.querySelector('[data-testid="' + escaped + '"]'); } catch (e) { return null; }
-          },
-          function(doc) {
-            try { return doc.querySelector('[id*="' + escaped + '"]'); } catch (e) { return null; }
-          },
-          function(doc) {
-            try { return doc.querySelector('[name="' + escaped + '"]'); } catch (e) { return null; }
-          },
-          function(doc) {
-            try { return doc.querySelector('[aria-label="' + escaped + '"]'); } catch (e) { return null; }
-          },
-        ];
-        for (var s = 0; s < idCascade.length && results.length === 0; s++) {
-          for (var d = 0; d < docs.length; d++) {
-            var el = idCascade[s](docs[d]);
-            if (el) { results.push(el); break; }
-          }
-        }
+      case 'css': case 'id': case 'testId': case 'placeholder': case 'name':
+      case 'href': case 'alt': case 'title': {
+        var fields = {};
+        fields[selectorType] = selectorValue;
+        var m = this.findByFields(fields);
+        results = m.exact.length ? m.exact : m.partial;
         break;
       }
-      case 'testId':
-        for (var d = 0; d < docs.length; d++) {
-          try { pushAll(docs[d].querySelectorAll('[data-testid="' + escaped + '"]')); } catch (e) {}
-        }
-        break;
-      case 'placeholder':
-        for (var d = 0; d < docs.length; d++) {
-          try { pushAll(docs[d].querySelectorAll('[placeholder="' + escaped + '"]')); } catch (e) {}
-        }
-        break;
-      case 'name':
-        for (var d = 0; d < docs.length; d++) {
-          try { pushAll(docs[d].querySelectorAll('[name="' + escaped + '"]')); } catch (e) {}
-        }
-        break;
-      case 'href':
-        for (var d = 0; d < docs.length; d++) {
-          try { pushAll(docs[d].querySelectorAll('a[href*="' + escaped + '"]')); } catch (e) {}
-        }
-        break;
-      case 'alt':
-        for (var d = 0; d < docs.length; d++) {
-          try { pushAll(docs[d].querySelectorAll('[alt="' + escaped + '"]')); } catch (e) {}
-        }
-        break;
-      case 'title':
-        for (var d = 0; d < docs.length; d++) {
-          try { pushAll(docs[d].querySelectorAll('[title="' + escaped + '"]')); } catch (e) {}
-        }
-        break;
       case 'text': {
         var lower = selectorValue.toLowerCase();
         for (var d = 0; d < docs.length; d++) {
@@ -447,13 +402,8 @@ window.__maestro = {
         results = this._filterToDeepest(results);
         break;
       }
-      case 'role': {
-        var roleSelector = '[role="' + escaped + '"]';
-        for (var d = 0; d < docs.length; d++) {
-          try { pushAll(docs[d].querySelectorAll(roleSelector)); } catch (e) {}
-        }
-        break;
-      }
+      default:
+        throw new Error('unknown selector type: ' + selectorType);
     }
     return results;
   },
