@@ -116,7 +116,7 @@ type Finder struct {
 	Dialect
 	Client ElementFinder
 	// PageSource resolves sel in one page source fetch.
-	PageSource func(sel flow.Selector) (*Element, *core.ElementInfo, error)
+	PageSource func(sel flow.Selector) (*core.ElementInfo, error)
 	// Web, when set, gets the first look at each attempt and alone reads
 	// a browser or a selector the native finders cannot read.
 	Web WebFinder
@@ -179,7 +179,7 @@ func (f Finder) Poll(ctx context.Context, sel flow.Selector, strategies []Locato
 		select {
 		case <-ctx.Done():
 			if lastLook && !f.browserMode() && native && sel.Text != "" {
-				if _, info, err := f.PageSource(sel); err == nil {
+				if info, err := f.PageSource(sel); err == nil {
 					return nil, info, nil
 				}
 			}
@@ -221,7 +221,8 @@ func (f Finder) FindOnce(sel flow.Selector) (*Element, *core.ElementInfo, error)
 		}
 	}
 	if f.byPageSource(sel) {
-		return f.PageSource(sel)
+		info, err := f.PageSource(sel)
+		return nil, info, err
 	}
 
 	strategies, err := f.Strategies(sel, AnyElement)
@@ -233,7 +234,7 @@ func (f Finder) FindOnce(sel flow.Selector) (*Element, *core.ElementInfo, error)
 		return elem, info, nil
 	}
 	if sel.Text != "" {
-		_, info, psErr := f.PageSource(sel)
+		info, psErr := f.PageSource(sel)
 		if psErr == nil {
 			return nil, info, nil
 		}
@@ -294,7 +295,7 @@ func (f Finder) pageSourceUntil(ctx context.Context, sel flow.Selector) (*Elemen
 		case <-ctx.Done():
 			return nil, nil, DeadlineErr(ctx, sel, lastErr)
 		default:
-			_, info, err := f.PageSource(sel)
+			info, err := f.PageSource(sel)
 			if err == nil {
 				return nil, info, nil
 			}

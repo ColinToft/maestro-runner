@@ -111,10 +111,10 @@ type Driver struct {
 	cdpStateFunc func() *core.CDPInfo
 
 	// WebView CDP connection manager (nil = not wired)
-	webView        *webViewManager
-	lastCDPScan    time.Time     // rate-limit ADB shell CDP scans
-	lastCDPResult  *core.CDPInfo // cached result from last scan
-	knownCDPType   string        // "browser" or "webview" — set from socket name, cleared on CDP down
+	webView       *webViewManager
+	lastCDPScan   time.Time     // rate-limit ADB shell CDP scans
+	lastCDPResult *core.CDPInfo // cached result from last scan
+	knownCDPType  string        // "browser" or "webview" — set from socket name, cleared on CDP down
 
 	// Lazy retry state: each successful tap captures the pre-tap tree hash
 	// + selector + time. If the NEXT element-based command can't find its
@@ -131,9 +131,9 @@ type Driver struct {
 // "recent enough" to retry. Probe: how long we let the next command poll
 // before doing the hash check. Max: retry cap per original tap.
 const (
-	lazyRetryWindow   = 2 * time.Second
-	lazyRetryProbeMs  = 500
-	lazyRetryMax      = 2
+	lazyRetryWindow  = 2 * time.Second
+	lazyRetryProbeMs = 500
+	lazyRetryMax     = 2
 )
 
 // New creates a new DeviceLab driver.
@@ -227,6 +227,7 @@ func (d *Driver) recordTap(sel flow.Selector) {
 //   - a tap happened recently (within lazyRetryWindow)
 //   - the tree hash hasn't changed since that tap (screen unchanged)
 //   - we haven't exceeded lazyRetryMax for this tap
+//
 // If all true, it re-issues the prior tap and returns true so the caller
 // knows to keep polling. Returns false otherwise (caller continues its
 // normal failure path).
@@ -705,19 +706,19 @@ func (d *Driver) scanCDPSocket() *core.CDPInfo {
 // knownBrowserPackages is the set of Android packages that are browsers.
 // Matches the on-device Java agent's browser detection logic.
 var knownBrowserPackages = map[string]bool{
-	"com.android.chrome":        true,
-	"com.chrome.beta":           true,
-	"com.chrome.dev":            true,
-	"com.chrome.canary":         true,
-	"org.chromium.chrome":       true,
-	"app.vanadium.browser":      true,
-	"org.mozilla.firefox":       true,
-	"org.mozilla.firefox_beta":  true,
-	"com.opera.browser":         true,
-	"com.opera.mini.native":     true,
-	"com.brave.browser":         true,
-	"com.microsoft.emmx":        true,
-	"com.vivaldi.browser":       true,
+	"com.android.chrome":           true,
+	"com.chrome.beta":              true,
+	"com.chrome.dev":               true,
+	"com.chrome.canary":            true,
+	"org.chromium.chrome":          true,
+	"app.vanadium.browser":         true,
+	"org.mozilla.firefox":          true,
+	"org.mozilla.firefox_beta":     true,
+	"com.opera.browser":            true,
+	"com.opera.mini.native":        true,
+	"com.brave.browser":            true,
+	"com.microsoft.emmx":           true,
+	"com.vivaldi.browser":          true,
 	"com.sec.android.app.sbrowser": true,
 }
 
@@ -896,7 +897,7 @@ func (d *Driver) finder() uiautomator2.Finder {
 	return uiautomator2.Finder{
 		Dialect:             dialect,
 		Client:              d.client,
-		PageSource:          d.findElementByPageSourceOnce,
+		PageSource:          d.pageSource().Find,
 		Web:                 web{d},
 		RegexIDByPageSource: true,
 	}
@@ -955,28 +956,13 @@ func (d *Driver) calculateTimeout(optional bool, stepTimeoutMs int) time.Duratio
 // Page Source Element Finding
 // ============================================================================
 
-// findElementByPageSourceOnce resolves sel, relative or not, in one page source fetch.
-func (d *Driver) findElementByPageSourceOnce(sel flow.Selector) (*uiautomator2.Element, *core.ElementInfo, error) {
-	pageSource, err := d.client.Source()
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get page source: %w", err)
+// pageSource reads the agent's page source, leaving out elements marked
+// displayed="false": React Navigation leaves off-screen panes in the tree.
+func (d *Driver) pageSource() uiautomator2.PageSource {
+	return uiautomator2.PageSource{
+		Source:     func() (string, error) { return d.client.Source() },
+		SkipHidden: true,
 	}
-
-	allElements, err := ParsePageSource(pageSource)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to parse page source: %w", err)
-	}
-
-	selected, err := flow.Resolve(pageTree(allElements), sel)
-	if err != nil {
-		return nil, nil, err
-	}
-	return nil, &core.ElementInfo{
-		Text:    selected.Text,
-		Bounds:  GetClickableElement(selected).Bounds,
-		Enabled: selected.Enabled,
-		Visible: selected.Displayed,
-	}, nil
 }
 
 // Element finding timeouts (milliseconds).

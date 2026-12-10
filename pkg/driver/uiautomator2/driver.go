@@ -363,7 +363,7 @@ func (d *Driver) findElementForTapWithContext(ctx context.Context, sel flow.Sele
 			if existsErr != nil {
 				// Text not found via UiAutomator - try page source as fallback
 				// (handles hint text, content-desc, etc. that UiAutomator misses)
-				_, info, err = d.findElementByPageSourceOnce(sel)
+				info, err = d.pageSource().Find(sel)
 				if err == nil {
 					return nil, info, nil
 				}
@@ -373,7 +373,7 @@ func (d *Driver) findElementForTapWithContext(ctx context.Context, sel flow.Sele
 			}
 
 			// Step 3: Text exists but not clickable → use page source with parent lookup
-			_, info, err = d.findElementByPageSourceOnce(sel)
+			info, err = d.pageSource().Find(sel)
 			if err == nil {
 				return nil, info, nil
 			}
@@ -430,7 +430,7 @@ func (d *Driver) findElementWithOptions(sel flow.Selector, optional bool, stepTi
 
 // finder finds elements through a stock UiAutomator2 server.
 func (d *Driver) finder() uiautomator2.Finder {
-	return uiautomator2.Finder{Client: d.client, PageSource: d.findElementByPageSourceOnce}
+	return uiautomator2.Finder{Client: d.client, PageSource: d.pageSource().Find}
 }
 
 // calculateTimeout returns the appropriate timeout duration based on optional flag and step timeout.
@@ -452,38 +452,12 @@ func (d *Driver) calculateTimeout(optional bool, stepTimeoutMs int) time.Duratio
 	return time.Duration(timeoutMs) * time.Millisecond
 }
 
-// findElementByPageSourceOnce resolves sel, relative or not, in one page source fetch.
-func (d *Driver) findElementByPageSourceOnce(sel flow.Selector) (*uiautomator2.Element, *core.ElementInfo, error) {
-	pageSource, err := d.client.Source()
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get page source: %w", err)
-	}
-
-	allElements, err := ParsePageSource(pageSource)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to parse page source: %w", err)
-	}
-
-	// Filter out off-screen elements — page source XML includes elements
-	// from the full accessibility tree, not just the visible viewport.
-	if w, h, err := d.screenSize(); err == nil {
-		allElements = FilterOutOfBounds(allElements, w, h)
-	}
-
-	selected, err := flow.Resolve(pageTree(allElements), sel)
-	if err != nil {
-		return nil, nil, err
-	}
-	return nil, tapInfo(selected), nil
-}
-
-// tapInfo describes selected with the bounds of its clickable parent, the one a tap lands on.
-func tapInfo(selected *ParsedElement) *core.ElementInfo {
-	return &core.ElementInfo{
-		Text:    selected.Text,
-		Bounds:  GetClickableElement(selected).Bounds,
-		Enabled: selected.Enabled,
-		Visible: selected.Displayed,
+// pageSource reads the server's page source, leaving out off-screen
+// elements: the tree holds the whole accessibility tree, not the viewport.
+func (d *Driver) pageSource() uiautomator2.PageSource {
+	return uiautomator2.PageSource{
+		Source:     func() (string, error) { return d.client.Source() },
+		ScreenSize: d.screenSize,
 	}
 }
 

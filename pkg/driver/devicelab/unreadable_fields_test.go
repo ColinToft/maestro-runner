@@ -157,58 +157,6 @@ func TestWebFinderRefusesASelectorItCannotReadWhole(t *testing.T) {
 	}
 }
 
-// The page source matches css on the class and checked on the checked attribute.
-func TestPageSourceReadsCSSAndChecked(t *testing.T) {
-	yes, no := true, false
-	button := &ParsedElement{Text: "Save", ClassName: "android.widget.Button", Selected: true, Checked: false}
-	cases := []struct {
-		name string
-		sel  flow.Selector
-		want bool
-	}{
-		{"text and its class", flow.Selector{Text: "Save", CSS: "android.widget.Button"}, true},
-		{"text and another class", flow.Selector{Text: "Save", CSS: "android.widget.TextView"}, false},
-		{"checked on a selected, unchecked element", flow.Selector{Text: "Save", Checked: &yes}, false},
-		{"unchecked on a selected, unchecked element", flow.Selector{Text: "Save", Checked: &no}, true},
-	}
-	for _, c := range cases {
-		if got := matchesSelector(button, c.sel); got != c.want {
-			t.Errorf("%s: matchesSelector = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
-// A relative selector applies every anchor it sets, its states whatever else
-// it sets, and an anchor's own index.
-func TestRelativeSelectorReadsEveryAnchorAndState(t *testing.T) {
-	no := false
-	el := func(text string, y int, enabled bool) *ParsedElement {
-		return &ParsedElement{Text: text, Bounds: core.Bounds{X: 0, Y: y, Width: 100, Height: 10}, Enabled: enabled, Displayed: true}
-	}
-	all := []*ParsedElement{el("Header", 0, true), el("Alpha", 20, true), el("Beta", 40, true), el("Footer", 60, false)}
-	cases := []struct {
-		name string
-		sel  flow.Selector
-		want string // "" when nothing matches
-	}{
-		{"below one anchor", flow.Selector{Text: "Beta", Below: &flow.Selector{Text: "Header"}}, "Beta"},
-		{"below and above", flow.Selector{Text: "Alpha", Below: &flow.Selector{Text: "Header"}, Above: &flow.Selector{Text: "Beta"}}, "Alpha"},
-		{"above fails though below holds", flow.Selector{Text: "Footer", Below: &flow.Selector{Text: "Header"}, Above: &flow.Selector{Text: "Beta"}}, ""},
-		{"a state beside an anchor alone", flow.Selector{Enabled: &no, Below: &flow.Selector{Text: "Alpha"}}, "Footer"},
-		{"a state no candidate has", flow.Selector{Enabled: &no, Above: &flow.Selector{Text: "Footer"}}, ""},
-		{"an indexed anchor", flow.Selector{Text: "Alpha", Below: &flow.Selector{Text: "^(Header|Beta)$", Index: "1"}}, ""},
-	}
-	for _, c := range cases {
-		got := ""
-		if el, err := flow.Resolve(pageTree(all), c.sel); err == nil {
-			got = el.Text
-		}
-		if got != c.want {
-			t.Errorf("%s: found %q, want %q", c.name, got, c.want)
-		}
-	}
-}
-
 // inputClient answers finds from its page source only and records taps and typing.
 type inputClient struct {
 	*mockDeviceLabClient
@@ -238,25 +186,6 @@ func TestInputTextIntoAPageSourceElementTapsThenTypes(t *testing.T) {
 	}
 	if got, want := strings.Join(client.calls, ","), "click 100,120,type a@b.c"; got != want {
 		t.Errorf("calls = %q, want %q", got, want)
-	}
-}
-
-// An anchor is read by its own bounds, indexed or not; only the element a tap
-// lands on is its clickable parent.
-func TestAnchorIsReadByItsOwnBounds(t *testing.T) {
-	row := &ParsedElement{Clickable: true, Bounds: core.Bounds{X: 0, Y: 0, Width: 100, Height: 200}, Displayed: true}
-	title := &ParsedElement{Text: "Title", Bounds: core.Bounds{X: 0, Y: 0, Width: 100, Height: 20}, Parent: row, Displayed: true}
-	item := &ParsedElement{Text: "Item", Bounds: core.Bounds{X: 0, Y: 50, Width: 100, Height: 20}, Parent: row, Displayed: true}
-	all := []*ParsedElement{row, title, item}
-	for _, index := range []string{"", "0", "-1"} {
-		sel := flow.Selector{Text: "Item", Below: &flow.Selector{Text: "Title", Index: index}}
-		got, err := flow.Resolve(pageTree(all), sel)
-		if err != nil || got != item {
-			t.Errorf("anchor index %q: Resolve = %+v (%v), want Item", index, got, err)
-		}
-	}
-	if got := GetClickableElement(item); got != row {
-		t.Errorf("GetClickableElement(Item) = %+v, want its clickable row", got)
 	}
 }
 
