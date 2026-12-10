@@ -68,7 +68,7 @@ func TestMatchesText(t *testing.T) {
 		{"literal content-desc", "submit", "", "Submit form", "", true},
 		{"literal hint", "search", "", "", "Search...", true},
 		{"literal no match", "logout", "Login", "", "", false},
-		// Regex pattern (looksLikeRegex returns true for ^, $, \d, etc.)
+		// Regex pattern (LooksLikeRegex returns true for ^, $, \d, etc.)
 		{"regex match text", "^Login$", "Login", "", "", true},
 		{"regex no match", "^Login$", "Logout", "", "", false},
 		{"regex match content-desc", "^Submit$", "", "Submit", "", true},

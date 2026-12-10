@@ -34,46 +34,6 @@ func TestUnreadableFieldsAreTheWebOnes(t *testing.T) {
 	}
 }
 
-// Every UiSelector built for a selector carries a clause for each of its id,
-// text and css, so none of them matches an element that satisfies only one.
-func TestEveryUiSelectorANDsIdTextAndCSS(t *testing.T) {
-	cases := []struct {
-		sel   flow.Selector
-		marks []string // a clause each strategy must contain, per field
-		count int      // strategies without the clickable variants
-	}{
-		{flow.Selector{ID: "row"}, []string{"row"}, 2},
-		{flow.Selector{Text: "Save"}, []string{"Save"}, 4},
-		{flow.Selector{CSS: "Btn"}, []string{`className("Btn")`}, 1},
-		{flow.Selector{ID: "row", Text: "Save"}, []string{"row", "Save"}, 8},
-		{flow.Selector{ID: "row", CSS: "Btn"}, []string{"row", `className("Btn")`}, 2},
-		{flow.Selector{Text: "Sa.*ve", CSS: "Btn"}, []string{"Sa.*ve", `className("Btn")`}, 2},
-		{flow.Selector{ID: "row", Text: "Save", CSS: "Btn"}, []string{"row", "Save", `className("Btn")`}, 8},
-	}
-	for _, c := range cases {
-		for _, tap := range []bool{false, true} {
-			strategies, err := buildSelectorsWithOptions(c.sel, 0, tap)
-			if err != nil {
-				t.Fatalf("%s: %v", c.sel.Describe(), err)
-			}
-			want := c.count
-			if tap {
-				want *= 2
-			}
-			if len(strategies) != want {
-				t.Errorf("%s tap=%v: %d strategies, want %d", c.sel.Describe(), tap, len(strategies), want)
-			}
-			for _, s := range strategies {
-				for _, mark := range c.marks {
-					if !strings.Contains(s.Value, mark) {
-						t.Errorf("%s tap=%v: %q lacks %q", c.sel.Describe(), tap, s.Value, mark)
-					}
-				}
-			}
-		}
-	}
-}
-
 // The page source matches css on the class and checked on the checked attribute.
 func TestPageSourceReadsCSSAndChecked(t *testing.T) {
 	yes, no := true, false

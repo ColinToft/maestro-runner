@@ -116,7 +116,7 @@ func (d *Driver) checkKeyboardBlocking(wasInput bool, sel flow.Selector) *core.C
 	}
 
 	// Find element (UIA2 will find it even behind keyboard)
-	_, info, err := d.findElementOnce(sel)
+	_, info, err := d.finder().FindOnce(sel)
 	if err != nil || info == nil {
 		// Element genuinely not found — let caller do the full-timeout find
 		return nil
