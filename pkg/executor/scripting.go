@@ -217,24 +217,24 @@ func (se *ScriptEngine) EvalCondition(script string) (bool, error) {
 		se.js.DefineUndefinedIfMissing(name)
 	}
 
-	result, err := se.js.Eval(script)
+	value, err := se.js.EvalToJSString(script)
 	if err != nil {
 		return false, err
 	}
+	return conditionHolds(value), nil
+}
 
-	// Convert result to boolean
-	switch v := result.(type) {
-	case bool:
-		return v, nil
-	case string:
-		return v == "true", nil
-	case int64:
-		return v != 0, nil
-	case float64:
-		return v != 0, nil
-	default:
-		return result != nil, nil
+// conditionHolds is Maestro's truthiness for a condition script's value as a
+// string (Orchestra.evaluateCondition): blank, "false" in any case, exactly
+// "undefined" or "null", and any number equal to 0 are false; all else true.
+func conditionHolds(value string) bool {
+	if strings.TrimSpace(value) == "" || strings.EqualFold(value, "false") || value == "undefined" || value == "null" {
+		return false
 	}
+	if n, err := strconv.ParseFloat(value, 64); err == nil && n == 0 {
+		return false
+	}
+	return true
 }
 
 // ResolvePath resolves a relative path against the flow directory.

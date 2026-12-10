@@ -218,7 +218,10 @@ func TestConditionScriptsEvaluateAlikeOnEveryPath(t *testing.T) {
 		{"${output.a} == 2", false},
 		{"output.a == 1", true},
 		// A value that is itself code is a string, not run a second time.
-		{"${output.code}", false},
+		{"${output.code}", true},
+		{"${output.zero}", false},
+		{"${output.one}", true},
+		{"${output.no}", false},
 	}
 	for name, build := range paths {
 		for _, tc := range cases {
@@ -230,7 +233,7 @@ func TestConditionScriptsEvaluateAlikeOnEveryPath(t *testing.T) {
 					}
 					return &core.CommandResult{Success: true}
 				}}
-				runSteps(t, driver, evalStep("output.a = 1; output.b = 1; output.code = 'true || 1'"), build(tc.script), tapID("after"))
+				runSteps(t, driver, evalStep("output.a = 1; output.b = 1; output.code = '0 || 0'; output.zero = '0'; output.one = '1'; output.no = 'FALSE'"), build(tc.script), tapID("after"))
 				// A when or while holding runs its body; an assertion holding lets the flow go on.
 				held := len(tapped) > 0 && (tapped[0] == "held" || name == "assertCondition" || name == "assertTrue")
 				if held != tc.holds {

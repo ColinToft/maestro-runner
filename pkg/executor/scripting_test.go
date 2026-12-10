@@ -341,7 +341,7 @@ func TestScriptEngine_EvalCondition(t *testing.T) {
 		{"comparison false", "count > 10", false},
 		{"equality", "count == 5", true},
 		{"string true", "'true'", true},
-		{"string other", "'yes'", false},
+		{"string other", "'yes'", true},
 		{"empty string", "''", false},
 		{"number non-zero", "42", true},
 		{"number zero", "0", false},
@@ -2295,5 +2295,48 @@ func TestConditionTimeout_SelectorOverride(t *testing.T) {
 	cond := flow.Condition{Visible: &flow.Selector{ID: "x", Timeout: 4000}}
 	if got := conditionTimeout(cond, cond.Visible); got != 4000 {
 		t.Errorf("conditionTimeout() = %d, want sel.Timeout 4000", got)
+	}
+}
+
+// A condition's value holds by Maestro's rule (Orchestra.evaluateCondition):
+// blank, "false" in any case, exactly "undefined" or "null", and a number
+// equal to 0 are false; everything else is true.
+func TestConditionHoldsFollowsMaestro(t *testing.T) {
+	cases := map[string]bool{
+		"": false, " ": false, "\t\n": false,
+		"false": false, "FALSE": false, "False": false,
+		"undefined": false, "null": false,
+		"0": false, "0.0": false, "-0": false, "+0": false, ".0": false, "0e5": false, "-0.0e-3": false,
+		"true": true, "1": true, "-1": true, "0.5": true, "1e-9": true, "yes": true, "no": true,
+		"NaN": true, "Infinity": true, "NULL": true, "Null": true, "UNDEFINED": true, "Undefined": true,
+		" false": true, "00x": true, "0 ": true, "[object Object]": true,
+	}
+	for value, want := range cases {
+		if got := conditionHolds(value); got != want {
+			t.Errorf("conditionHolds(%q) = %v, want %v", value, got, want)
+		}
+	}
+}
+
+// A script's JavaScript value reaches the rule as JavaScript's String() of it.
+func TestEvalConditionReadsTheJSStringOfTheValue(t *testing.T) {
+	cases := map[string]bool{
+		"${undefined}": false, "${null}": false, "${false}": false, "${true}": true,
+		"${0}": false, "${-0}": false, "${0.0}": false, "${1}": true, "${-1}": true, "${0/0}": true,
+		"${''}": false, "${' '}": false, "${'false'}": false, "${'FALSE'}": false,
+		"${'1'}": true, "${'0'}": false, "${'yes'}": true, "${'null'}": false, "${'NULL'}": true,
+		"${output.missing}": false, "${[]}": false, "${[0]}": false, "${[1]}": true, "${({})}": true,
+	}
+	for script, want := range cases {
+		se := NewScriptEngine()
+		got, err := se.EvalCondition(script)
+		se.Close()
+		if err != nil {
+			t.Errorf("EvalCondition(%q) error = %v", script, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("EvalCondition(%q) = %v, want %v", script, got, want)
+		}
 	}
 }
