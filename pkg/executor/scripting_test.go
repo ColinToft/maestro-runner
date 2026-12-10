@@ -2226,19 +2226,17 @@ func TestScriptEngine_ExpandStep_RunFlowStep(t *testing.T) {
 		},
 	}
 
-	step = expand(se, step)
+	got := expand(se, step)
 
-	if step.File != "auth.yaml" {
-		t.Errorf("File = %q, want %q", step.File, "auth.yaml")
+	if got.File != "auth.yaml" {
+		t.Errorf("File = %q, want %q", got.File, "auth.yaml")
 	}
-	if step.When.Script != "profile_button !== undefined" {
-		t.Errorf("When.Script = %q, want %q", step.When.Script, "profile_button !== undefined")
+	if got.Env["MODE"] != "production" {
+		t.Errorf("Env[MODE] = %q, want %q", got.Env["MODE"], "production")
 	}
-	if step.When.Platform != "production" {
-		t.Errorf("When.Platform = %q, want %q", step.When.Platform, "production")
-	}
-	if step.Env["MODE"] != "production" {
-		t.Errorf("Env[MODE] = %q, want %q", step.Env["MODE"], "production")
+	// The condition is expanded where it is evaluated, not with the step.
+	if !reflect.DeepEqual(got.When, step.When) {
+		t.Errorf("When = %+v, want it unexpanded: %+v", got.When, step.When)
 	}
 }
 

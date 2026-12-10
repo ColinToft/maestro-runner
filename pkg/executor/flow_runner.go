@@ -40,6 +40,9 @@ type FlowRunner struct {
 	walked map[string]bool
 	// A file refused when loaded fails the flow, optional or not.
 	refused error
+	// The innermost running flow's appId (or url), expanded: the app a
+	// lifecycle step naming none acts on.
+	appID string
 }
 
 // Run executes the flow and returns the result.
@@ -79,12 +82,9 @@ func (fr *FlowRunner) Run() FlowResult {
 
 	// Apply flow config variables (takes precedence over CLI env)
 	// Expand the appId first so that `appId: ${APP_ID}` resolves using CLI -e values
-	if fr.flow.Config.AppID != "" {
-		expanded := fr.script.ExpandVariables(fr.flow.Config.AppID)
-		fr.flow.Config.AppID = expanded
-	}
-	if appID := fr.flow.Config.EffectiveAppID(); appID != "" {
-		fr.script.SetVariable("APP_ID", appID)
+	fr.appID = fr.script.ExpandVariables(fr.flow.Config.EffectiveAppID())
+	if fr.appID != "" {
+		fr.script.SetVariable("APP_ID", fr.appID)
 	}
 	// Expand flow config env values to support ${VAR || "default"} syntax
 	for k, v := range fr.flow.Config.Env {
@@ -133,12 +133,8 @@ func (fr *FlowRunner) Run() FlowResult {
 		preparer.PrepareForFlow(fr.flow.Steps)
 	}
 	if ensurer, ok := innerDriver.(core.SessionEnsurer); ok {
-		// Expand ${VAR} placeholders in top-level appId so CLI -e variables
-		// substitute correctly (the YAML's appId field doesn't go through
-		// ExpandStep — that runs on step selectors, not flow config).
-		appID := fr.script.ExpandVariables(fr.flow.Config.EffectiveAppID())
-		if appID != "" {
-			if err := ensurer.EnsureSession(appID); err != nil {
+		if fr.appID != "" {
+			if err := ensurer.EnsureSession(fr.appID); err != nil {
 				logger.Warn("failed to ensure session: %v", err)
 			}
 		}
@@ -435,33 +431,26 @@ func (fr *FlowRunner) dispatch(step flow.Step, sink screenshotSink) *core.Comman
 		fr.subCommands = nil
 		result = fr.executeRunFlow(s)
 
-	// App lifecycle steps - inject flow's appId/url if not specified.
-	// The caller's ExpandStep runs BEFORE the config copy, so any ${VAR} in the
-	// flow's top-level `appId:` would otherwise leak through unexpanded.
-	// Re-expand after the copy so CLI -e variables substitute correctly.
+	// App lifecycle steps naming no app act on the innermost flow's.
 	case *flow.LaunchAppStep:
 		if s.AppID == "" {
-			s.AppID = fr.flow.Config.EffectiveAppID()
+			s.AppID = fr.appID
 		}
-		s.AppID = fr.script.ExpandVariables(s.AppID)
 		result = fr.driver.Execute(step)
 	case *flow.StopAppStep:
 		if s.AppID == "" {
-			s.AppID = fr.flow.Config.EffectiveAppID()
+			s.AppID = fr.appID
 		}
-		s.AppID = fr.script.ExpandVariables(s.AppID)
 		result = fr.driver.Execute(step)
 	case *flow.KillAppStep:
 		if s.AppID == "" {
-			s.AppID = fr.flow.Config.EffectiveAppID()
+			s.AppID = fr.appID
 		}
-		s.AppID = fr.script.ExpandVariables(s.AppID)
 		result = fr.driver.Execute(step)
 	case *flow.ClearStateStep:
 		if s.AppID == "" {
-			s.AppID = fr.flow.Config.EffectiveAppID()
+			s.AppID = fr.appID
 		}
-		s.AppID = fr.script.ExpandVariables(s.AppID)
 		result = fr.driver.Execute(step)
 
 	// EvalBrowserScript - execute JS in browser, store output variable
@@ -629,7 +618,7 @@ func (fr *FlowRunner) failBeforeSteps(flowStart time.Time, failed int, errMsg st
 func (fr *FlowRunner) checkIndexes(step flow.Step) error {
 	sels := flow.ExtractSelectors(step)
 	for _, c := range flow.StepConditions(step) {
-		if !conditionRuledOut(*c, fr.driver) {
+		if !fr.script.conditionRuledOut(*c, fr.driver) {
 			e := fr.script.expandCondition(*c)
 			sels = append(sels, e.Visible, e.NotVisible)
 		}
@@ -645,7 +634,7 @@ func (fr *FlowRunner) checkReadable(steps []flow.Step, file string) error {
 	dir := filepath.Dir(file)
 	// A platform: written with a variable may match once steps run, so it rules nothing out.
 	ruledOut := func(c flow.Condition) bool {
-		return !hasVariable(c.Platform) && conditionRuledOut(c, fr.driver)
+		return !hasVariable(c.Platform) && fr.script.conditionRuledOut(c, fr.driver)
 	}
 	load := func(path string) error {
 		if hasVariable(path) {
@@ -733,7 +722,7 @@ func whileLoops(c flow.Condition) bool {
 
 // executeRepeat handles repeat step execution.
 func (fr *FlowRunner) executeRepeat(step *flow.RepeatStep) *core.CommandResult {
-	if conditionRuledOut(step.While, fr.driver) {
+	if fr.script.conditionRuledOut(step.While, fr.driver) {
 		return &core.CommandResult{
 			Success: true,
 			Message: fmt.Sprintf("Skipped on platform %s", fr.driver.GetPlatformInfo().Platform),
@@ -1164,6 +1153,13 @@ func (fr *FlowRunner) executeSubFlow(subFlow flow.Flow) *core.CommandResult {
 	// Apply sub-flow env
 	defer fr.script.withEnvVars(subFlow.Config.Env)()
 
+	// A sub-flow naming an app is the innermost flow for every step inside it.
+	if appID := subFlow.Config.EffectiveAppID(); appID != "" {
+		prevAppID := fr.appID
+		fr.appID = fr.script.ExpandVariables(appID)
+		defer func() { fr.appID = prevAppID }()
+	}
+
 	// Execute steps
 	var lastStepDesc string
 	for _, step := range subFlow.Steps {
@@ -1179,26 +1175,6 @@ func (fr *FlowRunner) executeSubFlow(subFlow flow.Flow) *core.CommandResult {
 			}
 		}
 		lastStepDesc = step.Describe()
-
-		// Inject subflow's appId/url into app lifecycle steps (same as executeStep does for main flow)
-		switch s := step.(type) {
-		case *flow.LaunchAppStep:
-			if s.AppID == "" {
-				s.AppID = subFlow.Config.EffectiveAppID()
-			}
-		case *flow.StopAppStep:
-			if s.AppID == "" {
-				s.AppID = subFlow.Config.EffectiveAppID()
-			}
-		case *flow.KillAppStep:
-			if s.AppID == "" {
-				s.AppID = subFlow.Config.EffectiveAppID()
-			}
-		case *flow.ClearStateStep:
-			if s.AppID == "" {
-				s.AppID = subFlow.Config.EffectiveAppID()
-			}
-		}
 
 		result := fr.executeNestedStep(step)
 		if !result.Success && fr.stops(step) {

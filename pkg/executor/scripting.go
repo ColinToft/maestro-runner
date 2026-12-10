@@ -371,7 +371,7 @@ func (se *ScriptEngine) ExecuteAssertCondition(ctx context.Context, step *flow.A
 	cond := se.expandCondition(step.Condition)
 
 	// Skip on wrong platform (not a failure)
-	if conditionRuledOut(cond, driver) {
+	if se.conditionRuledOut(cond, driver) {
 		return &core.CommandResult{
 			Success: true,
 			Message: fmt.Sprintf("Skipped on platform %s", driver.GetPlatformInfo().Platform),
@@ -431,14 +431,14 @@ func (se *ScriptEngine) ExecuteAssertCondition(ctx context.Context, step *flow.A
 	}
 }
 
-// conditionRuledOut reports whether a condition's platform: key names a
-// platform other than the driver's; such a condition reads nothing else.
-func conditionRuledOut(cond flow.Condition, driver core.Driver) bool {
+// conditionRuledOut reports whether a condition's platform: key, expanded,
+// names a platform other than the driver's; such a condition reads nothing else.
+func (se *ScriptEngine) conditionRuledOut(cond flow.Condition, driver core.Driver) bool {
 	if cond.Platform == "" {
 		return false
 	}
 	info := driver.GetPlatformInfo()
-	return info != nil && !strings.EqualFold(cond.Platform, info.Platform)
+	return info != nil && !strings.EqualFold(se.ExpandVariables(cond.Platform), info.Platform)
 }
 
 // CheckCondition evaluates a flow.Condition and returns true if met.
@@ -446,7 +446,7 @@ func (se *ScriptEngine) CheckCondition(ctx context.Context, cond flow.Condition,
 	cond = se.expandCondition(cond)
 
 	// Check platform (first — no device call needed)
-	if conditionRuledOut(cond, driver) {
+	if se.conditionRuledOut(cond, driver) {
 		return false
 	}
 
@@ -547,7 +547,8 @@ func (se *ScriptEngine) ParseInt(s string, defaultVal int) int {
 
 // ExpandStep returns a copy of step with its variables expanded; step itself
 // is never changed, so a step run again reads the variables as they are then.
-// A condition's selectors are expanded at each evaluation instead.
+// A condition is expanded only where it is evaluated: its selectors by
+// expandCondition, its platform by conditionRuledOut, its script by EvalCondition.
 func (se *ScriptEngine) ExpandStep(step flow.Step) flow.Step {
 	step = flow.CopyStep(step)
 	flow.ReplaceSelectors(step, se.expandSelector)
@@ -590,19 +591,9 @@ func (se *ScriptEngine) ExpandStep(step flow.Step) flow.Step {
 	case *flow.RunFlowStep:
 		s.File = se.ExpandVariables(s.File)
 		s.ElseFile = se.ExpandVariables(s.ElseFile)
-		if s.When != nil {
-			when := *s.When
-			when.Script = se.ExpandVariables(when.Script)
-			when.Platform = se.ExpandVariables(when.Platform)
-			s.When = &when
-		}
 		s.Env = se.expandMap(s.Env)
 	case *flow.RetryStep:
 		s.File = se.ExpandVariables(s.File)
-	case *flow.RepeatStep:
-		s.While.Platform = se.ExpandVariables(s.While.Platform)
-	case *flow.AssertConditionStep:
-		s.Condition.Platform = se.ExpandVariables(s.Condition.Platform)
 	}
 	return step
 }
