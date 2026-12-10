@@ -2407,27 +2407,6 @@ func TestSuccessAndErrorResult(t *testing.T) {
 }
 
 // =============================================================================
-// buildClickableOnlyStrategies
-// =============================================================================
-
-func TestBuildClickableOnlyStrategies(t *testing.T) {
-	sel := flow.Selector{Text: "Sign In"}
-	strategies, err := buildClickableOnlyStrategies(sel)
-	if err != nil {
-		t.Fatalf("buildClickableOnlyStrategies: %v", err)
-	}
-	if len(strategies) == 0 {
-		t.Error("expected at least one clickable strategy for text selector")
-	}
-	// Every strategy should mention "clickable" in its UiSelector value.
-	for _, s := range strategies {
-		if !strings.Contains(s.Value, "clickable") {
-			t.Errorf("clickable-only strategy missing 'clickable' filter: %s", s.Value)
-		}
-	}
-}
-
-// =============================================================================
 // findScrollableElement — uses client.Source() XML
 // =============================================================================
 

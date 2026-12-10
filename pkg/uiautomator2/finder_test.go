@@ -38,61 +38,69 @@ func TestStrategiesPerDialect(t *testing.T) {
 	yes, no := true, false
 	ci := func(s string) string { return `(?is).*\Q` + s + `\E.*` }
 	cases := []struct {
-		name    string
-		dialect Dialect
-		sel     flow.Selector
-		tap     bool
-		want    []string
+		name      string
+		dialect   Dialect
+		sel       flow.Selector
+		clickable Clickable
+		want      []string
 	}{
-		{"stock literal text", stock, flow.Selector{Text: "Login"}, false, []string{
+		{"stock literal text", stock, flow.Selector{Text: "Login"}, AnyElement, []string{
 			`.textContains("Login")`, `.descriptionContains("Login")`,
 			`.textMatches("` + ci("Login") + `")`, `.descriptionMatches("` + ci("Login") + `")`,
 		}},
-		{"agent literal text", agent, flow.Selector{Text: "Login"}, false, []string{
+		{"agent literal text", agent, flow.Selector{Text: "Login"}, AnyElement, []string{
 			`.textContains("Login")`, `.descriptionContains("Login")`, `.hintContains("Login")`,
 			`.textMatches("` + ci("Login") + `")`, `.descriptionMatches("` + ci("Login") + `")`, `.hintMatches("` + ci("Login") + `")`,
 		}},
-		{"a bare dot is literal", stock, flow.Selector{Text: "mastodon.social"}, false, []string{
+		{"a bare dot is literal", stock, flow.Selector{Text: "mastodon.social"}, AnyElement, []string{
 			`.textContains("mastodon.social")`, `.descriptionContains("mastodon.social")`,
 			`.textMatches("` + ci("mastodon.social") + `")`, `.descriptionMatches("` + ci("mastodon.social") + `")`,
 		}},
-		{"stock regex text", stock, flow.Selector{Text: ".+@.+"}, false, []string{
+		{"stock regex text", stock, flow.Selector{Text: ".+@.+"}, AnyElement, []string{
 			`.textMatches("(?is).+@.+")`, `.descriptionMatches("(?is).+@.+")`,
 		}},
-		{"agent regex text, literal first", agent, flow.Selector{Text: ".+@.+"}, false, []string{
+		{"agent regex text, literal first", agent, flow.Selector{Text: ".+@.+"}, AnyElement, []string{
 			`.textContains(".+@.+")`, `.descriptionContains(".+@.+")`, `.hintContains(".+@.+")`,
 			`.textMatches("` + ci(".+@.+") + `")`, `.descriptionMatches("` + ci(".+@.+") + `")`, `.hintMatches("` + ci(".+@.+") + `")`,
 			`.textMatches("(?is).+@.+")`, `.descriptionMatches("(?is).+@.+")`,
 		}},
-		{"quotes are escaped", stock, flow.Selector{Text: `say "hi"`}, false, []string{
+		{"quotes are escaped", stock, flow.Selector{Text: `say "hi"`}, AnyElement, []string{
 			`.textContains("say \"hi\"")`, `.descriptionContains("say \"hi\"")`,
 			`.textMatches("` + ci(`say \"hi\"`) + `")`, `.descriptionMatches("` + ci(`say \"hi\"`) + `")`,
 		}},
-		{"stock id: exact, then substring", stock, flow.Selector{ID: "login_btn"}, false, []string{
+		{"stock id: exact, then substring", stock, flow.Selector{ID: "login_btn"}, AnyElement, []string{
 			`.resourceId("login_btn")`, `.resourceIdMatches(".*login_btn.*")`,
 		}},
-		{"agent id is the same", agent, flow.Selector{ID: `item_\d+`}, false, []string{
+		{"agent id is the same", agent, flow.Selector{ID: `item_\d+`}, AnyElement, []string{
 			`.resourceId("item_\d+")`, `.resourceIdMatches(".*item_\d+.*")`,
 		}},
-		{"a tap tries each group's clickable variant first", stock, flow.Selector{ID: "login_btn"}, true, []string{
+		{"a tap tries each group's clickable variant first", stock, flow.Selector{ID: "login_btn"}, ClickableFirst, []string{
 			`.resourceId("login_btn").clickable(true)`, `.resourceId("login_btn")`,
 			`.resourceIdMatches(".*login_btn.*").clickable(true)`, `.resourceIdMatches(".*login_btn.*")`,
 		}},
-		{"a tap on agent text", agent, flow.Selector{Text: "Go"}, true, []string{
+		{"a tap on agent text", agent, flow.Selector{Text: "Go"}, ClickableFirst, []string{
 			`.textContains("Go").clickable(true)`, `.descriptionContains("Go").clickable(true)`, `.hintContains("Go").clickable(true)`,
 			`.textContains("Go")`, `.descriptionContains("Go")`, `.hintContains("Go")`,
 			`.textMatches("` + ci("Go") + `").clickable(true)`, `.descriptionMatches("` + ci("Go") + `").clickable(true)`, `.hintMatches("` + ci("Go") + `").clickable(true)`,
 			`.textMatches("` + ci("Go") + `")`, `.descriptionMatches("` + ci("Go") + `")`, `.hintMatches("` + ci("Go") + `")`,
 		}},
-		{"css", agent, flow.Selector{CSS: "android.widget.Button"}, false, []string{
+		{"css", agent, flow.Selector{CSS: "android.widget.Button"}, AnyElement, []string{
 			`.className("android.widget.Button")`,
 		}},
-		{"states follow every clause", stock, flow.Selector{CSS: "Box", Enabled: &yes, Checked: &no}, true, []string{
+		{"states follow every clause", stock, flow.Selector{CSS: "Box", Enabled: &yes, Checked: &no}, ClickableFirst, []string{
 			`.className("Box").clickable(true).enabled(true).checked(false)`, `.className("Box").enabled(true).checked(false)`,
+		}},
+		{"clickable only, agent regex text", agent, flow.Selector{Text: "a(b)", Enabled: &yes}, ClickableOnly, []string{
+			`.textContains("a(b)").clickable(true).enabled(true)`, `.descriptionContains("a(b)").clickable(true).enabled(true)`, `.hintContains("a(b)").clickable(true).enabled(true)`,
+			`.textMatches("` + ci("a(b)") + `").clickable(true).enabled(true)`, `.descriptionMatches("` + ci("a(b)") + `").clickable(true).enabled(true)`, `.hintMatches("` + ci("a(b)") + `").clickable(true).enabled(true)`,
+			`.textMatches("(?is)a(b)").clickable(true).enabled(true)`, `.descriptionMatches("(?is)a(b)").clickable(true).enabled(true)`,
+		}},
+		{"clickable only, stock id", stock, flow.Selector{ID: "row"}, ClickableOnly, []string{
+			`.resourceId("row").clickable(true)`, `.resourceIdMatches(".*row.*").clickable(true)`,
 		}},
 	}
 	for _, c := range cases {
-		strategies, err := c.dialect.Strategies(c.sel, c.tap)
+		strategies, err := c.dialect.Strategies(c.sel, c.clickable)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -107,7 +115,7 @@ func TestStrategiesNeedAnIdTextOrCSS(t *testing.T) {
 	yes := true
 	for _, dl := range []Dialect{stock, agent} {
 		for _, sel := range []flow.Selector{{}, {Enabled: &yes}, {Width: 5}} {
-			if _, err := dl.Strategies(sel, false); err == nil {
+			if _, err := dl.Strategies(sel, AnyElement); err == nil {
 				t.Errorf("%+v %s: Strategies = nil error, want one", dl, sel.Describe())
 			}
 		}
@@ -133,22 +141,18 @@ func TestEveryUiSelectorANDsIdTextAndCSS(t *testing.T) {
 	}
 	for _, c := range cases {
 		for dl, count := range map[Dialect]int{stock: c.stock, agent: c.agent} {
-			for _, tap := range []bool{false, true} {
-				strategies, err := dl.Strategies(c.sel, tap)
+			for clickable, factor := range map[Clickable]int{AnyElement: 1, ClickableFirst: 2, ClickableOnly: 1} {
+				strategies, err := dl.Strategies(c.sel, clickable)
 				if err != nil {
 					t.Fatalf("%s: %v", c.sel.Describe(), err)
 				}
-				want := count
-				if tap {
-					want *= 2
-				}
-				if len(strategies) != want {
-					t.Errorf("%+v %s tap=%v: %d strategies, want %d", dl, c.sel.Describe(), tap, len(strategies), want)
+				if len(strategies) != count*factor {
+					t.Errorf("%+v %s clickable=%d: %d strategies, want %d", dl, c.sel.Describe(), clickable, len(strategies), count*factor)
 				}
 				for _, s := range strategies {
 					for _, mark := range c.marks {
 						if !strings.Contains(s.Value, mark) {
-							t.Errorf("%+v %s tap=%v: %q lacks %q", dl, c.sel.Describe(), tap, s.Value, mark)
+							t.Errorf("%+v %s clickable=%d: %q lacks %q", dl, c.sel.Describe(), clickable, s.Value, mark)
 						}
 					}
 				}
@@ -524,5 +528,33 @@ func TestFindLooksInWebContentFirst(t *testing.T) {
 	}
 	if !reflect.DeepEqual(w.calls, []string{"Sync", "Peek"}) {
 		t.Errorf("peek miss web calls %q, want Sync, Peek", w.calls)
+	}
+}
+
+// A selector the native finders cannot read polls the web finder alone, and
+// gets no page source look when ctx ends.
+func TestFindLeavesAWebOnlySelectorToTheWebFinder(t *testing.T) {
+	w := &fakeWeb{findErr: noMatch}
+	ps := &fakePageSource{info: psInfo}
+	client := &fakeClient{}
+	ctx, cancel := shortCtx()
+	defer cancel()
+	_, _, err := (Finder{Client: client, PageSource: ps.once, Web: w}).Find(ctx, flow.Selector{Text: "Go"}, false, false)
+	if !errors.Is(err, flow.ErrNoMatch) || ps.calls != 0 || len(client.asked) != 0 {
+		t.Errorf("= %v after %d page source and %d native calls; want the web finder's no-match alone", err, ps.calls, len(client.asked))
+	}
+	if !reflect.DeepEqual(w.calls[:4], []string{"Refusal", "Sync", "Peek", "Find"}) {
+		t.Errorf("web calls %q, want Refusal then Sync, Peek, Find", w.calls)
+	}
+}
+
+// Poll without lastLook ends on its last miss, never the page source.
+func TestPollWithoutLastLookSkipsThePageSource(t *testing.T) {
+	ps := &fakePageSource{info: psInfo}
+	f := Finder{Client: &fakeClient{}, PageSource: ps.once}
+	strategies, _ := stock.Strategies(flow.Selector{Text: "Go"}, AnyElement)
+	_, _, err := f.Poll(expired(), flow.Selector{Text: "Go"}, strategies, false, false)
+	if err == nil || ps.calls != 0 {
+		t.Errorf("= %v after %d page source calls; want a deadline error and none", err, ps.calls)
 	}
 }

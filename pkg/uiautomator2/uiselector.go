@@ -7,10 +7,22 @@ import (
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 )
 
+// Clickable is which variants of each group of UiSelectors a chain holds.
+type Clickable int
+
+const (
+	// AnyElement holds the plain UiSelectors.
+	AnyElement Clickable = iota
+	// ClickableFirst holds the group's clickable variants, then the plain.
+	ClickableFirst
+	// ClickableOnly holds the clickable variants alone.
+	ClickableOnly
+)
+
 // UiSelectors builds the UiSelector expressions, tried in order, that AND one
 // clause of every field: each field offers groups of alternative clauses, tried
-// group by group, and for a tap each group's clickable variants come first.
-func UiSelectors(fields [][][]string, sel flow.Selector, preferClickable bool) []string {
+// group by group, each group's variants as clickable says.
+func UiSelectors(fields [][][]string, sel flow.Selector, clickable Clickable) []string {
 	groups := [][]string{{""}}
 	for _, field := range fields {
 		var next [][]string
@@ -31,13 +43,15 @@ func UiSelectors(fields [][][]string, sel flow.Selector, preferClickable bool) [
 	states := StateFilters(sel)
 	var selectors []string
 	for _, group := range groups {
-		if preferClickable {
+		if clickable != AnyElement {
 			for _, chain := range group {
 				selectors = append(selectors, "new UiSelector()"+chain+".clickable(true)"+states)
 			}
 		}
-		for _, chain := range group {
-			selectors = append(selectors, "new UiSelector()"+chain+states)
+		if clickable != ClickableOnly {
+			for _, chain := range group {
+				selectors = append(selectors, "new UiSelector()"+chain+states)
+			}
 		}
 	}
 	return selectors

@@ -29,8 +29,8 @@ type Dialect struct {
 }
 
 // Strategies builds UiSelectors, tried in order, that each AND every id,
-// text and css sel sets; for a tap each one's clickable variant comes first.
-func (dl Dialect) Strategies(sel flow.Selector, preferClickable bool) ([]LocatorStrategy, error) {
+// text and css sel sets, in the variants clickable says.
+func (dl Dialect) Strategies(sel flow.Selector, clickable Clickable) ([]LocatorStrategy, error) {
 	// Each field offers groups of alternative clauses, tried group by group.
 	var fields [][][]string
 	if sel.ID != "" {
@@ -52,7 +52,7 @@ func (dl Dialect) Strategies(sel flow.Selector, preferClickable bool) ([]Locator
 	}
 
 	var strategies []LocatorStrategy
-	for _, value := range UiSelectors(fields, sel, preferClickable) {
+	for _, value := range UiSelectors(fields, sel, clickable) {
 		strategies = append(strategies, LocatorStrategy{Strategy: StrategyUIAutomator, Value: value})
 	}
 	return strategies, nil
@@ -184,17 +184,33 @@ func (f Finder) Find(ctx context.Context, sel flow.Selector, preferClickable, fa
 
 	var strategies []LocatorStrategy
 	if native {
+		clickable := AnyElement
+		if preferClickable {
+			clickable = ClickableFirst
+		}
 		var err error
-		if strategies, err = f.Strategies(sel, preferClickable); err != nil {
+		if strategies, err = f.Strategies(sel, clickable); err != nil {
 			return nil, nil, err
 		}
 	}
+	return f.Poll(ctx, sel, strategies, fast, true)
+}
 
+// Poll tries strategies for sel until ctx ends, after a look in web content
+// each attempt; a browser, or a selector the native finders cannot read, is
+// left to the web finder. lastLook gives native text one page source look
+// when ctx ends.
+func (f Finder) Poll(ctx context.Context, sel flow.Selector, strategies []LocatorStrategy, fast, lastLook bool) (*Element, *core.ElementInfo, error) {
+	native := f.Web == nil || f.Web.NativeReads(sel)
+	find := f.TryFind
+	if fast {
+		find = f.TryFindFast
+	}
 	var lastErr error
 	for {
 		select {
 		case <-ctx.Done():
-			if !f.browserMode() && native && sel.Text != "" {
+			if lastLook && !f.browserMode() && native && sel.Text != "" {
 				if _, info, err := f.PageSource(sel); err == nil {
 					return nil, info, nil
 				}
@@ -211,10 +227,6 @@ func (f Finder) Find(ctx context.Context, sel flow.Selector, preferClickable, fa
 					time.Sleep(100 * time.Millisecond)
 					continue
 				}
-			}
-			find := f.TryFind
-			if fast {
-				find = f.TryFindFast
 			}
 			elem, info, err := find(strategies)
 			if err == nil {
@@ -244,7 +256,7 @@ func (f Finder) FindOnce(sel flow.Selector) (*Element, *core.ElementInfo, error)
 		return f.PageSource(sel)
 	}
 
-	strategies, err := f.Strategies(sel, false)
+	strategies, err := f.Strategies(sel, AnyElement)
 	if err != nil {
 		return nil, nil, err
 	}

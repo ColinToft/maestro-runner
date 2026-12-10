@@ -341,7 +341,7 @@ func (d *Driver) findElementForTapWithContext(ctx context.Context, sel flow.Sele
 	}
 
 	// Build text-exists strategies (without clickable filter)
-	textExistsStrategies, err := d.finder().Strategies(sel, false)
+	textExistsStrategies, err := d.finder().Strategies(sel, uiautomator2.AnyElement)
 	if err != nil {
 		return nil, nil, err
 	}

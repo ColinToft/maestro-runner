@@ -297,17 +297,17 @@ func (d *Driver) maybeLazyRetryTap() bool {
 // clickable variant. tapOn's fast path and maybeLazyRetryTap share it.
 func tapStrategies(sel flow.Selector) ([]uiautomator2.LocatorStrategy, error) {
 	if sel.Text != "" && flow.OnlyFields(sel, "text", "enabled", "selected", "checked", "focused") {
-		clickable, err := buildClickableOnlyStrategies(sel)
+		clickable, err := dialect.Strategies(sel, uiautomator2.ClickableOnly)
 		if err != nil {
 			return nil, err
 		}
-		all, err := dialect.Strategies(sel, false)
+		all, err := dialect.Strategies(sel, uiautomator2.AnyElement)
 		if err != nil {
 			return nil, err
 		}
 		return append(clickable, all...), nil
 	}
-	return dialect.Strategies(sel, true)
+	return dialect.Strategies(sel, uiautomator2.ClickableFirst)
 }
 
 // SetCDPStateFunc sets the function used to retrieve real-time CDP socket state
@@ -861,123 +861,19 @@ func (d *Driver) findElementForTap(sel flow.Selector, optional bool, stepTimeout
 	return d.findElementWithOptions(sel, optional, stepTimeoutMs, false, false)
 }
 
-// findElementDirectWithContext finds an element for tap using only UiAutomator strategies.
-// Non-clickable strategies first (fastest match), then clickable fallback. No page source.
+// findElementDirectWithContext finds an element for tap by the tap chain
+// alone, never the page source.
 func (d *Driver) findElementDirectWithContext(ctx context.Context, sel flow.Selector) (*uiautomator2.Element, *core.ElementInfo, error) {
-	// Clickable first: for tap commands, prefer buttons over labels.
-	// General strategies as fallback when no clickable element matches.
-	combined, err := tapStrategies(sel)
+	if d.isBrowserMode() {
+		if err := webRefusal(sel); err != nil {
+			return nil, nil, err
+		}
+	}
+	strategies, err := tapStrategies(sel)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	// When text triggers regex detection, also add literal textMatches
-	// as fallback. Handles false positives like "alice@example.com (locked out)" where
-	// parentheses trigger regex detection but the text is actually literal.
-	if uiautomator2.LooksLikeRegex(sel.Text) {
-		escaped := uiautomator2.EscapeQuotes(sel.Text)
-		stateFilters := uiautomator2.StateFilters(sel)
-		pattern := `(?is).*\Q` + escaped + `\E.*`
-		combined = append(combined,
-			uiautomator2.LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().textMatches("` + pattern + `")` + stateFilters,
-			},
-			uiautomator2.LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().descriptionMatches("` + pattern + `")` + stateFilters,
-			},
-		)
-	}
-
-	var lastErr error
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, nil, uiautomator2.DeadlineErr(ctx, sel, lastErr)
-		default:
-			d.ensureWebViewConnection()
-			if info := (web{d}).Peek(sel); info != nil {
-				return nil, info, nil
-			}
-
-			// Browser mode: skip native strategies — all content is web
-			if d.isBrowserMode() {
-				_, lastErr = d.findWeb(sel)
-				time.Sleep(100 * time.Millisecond)
-				continue
-			}
-
-			elem, info, err := d.finder().TryFind(combined)
-			if err == nil {
-				return elem, info, nil
-			}
-			lastErr = err
-		}
-	}
-}
-
-// buildClickableOnlyStrategies builds UiAutomator strategies that only match clickable elements.
-func buildClickableOnlyStrategies(sel flow.Selector) ([]uiautomator2.LocatorStrategy, error) {
-	var strategies []uiautomator2.LocatorStrategy
-	stateFilters := uiautomator2.StateFilters(sel)
-
-	if sel.Text != "" {
-		escaped := uiautomator2.EscapeQuotes(sel.Text)
-		// Case-sensitive text/description/hint first, then case-insensitive fallback.
-		// hintContains is a DeviceLab-agent extension — matches EditText android:hint
-		// placeholder so "tapOn: 'Email'" finds an empty field by its hint text.
-		// (Tried exact-match-first à la Maestro but it broke too many flows
-		// where users expect substring matching for tab labels with counts.)
-		strategies = append(strategies, uiautomator2.LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().textContains("` + escaped + `").clickable(true)` + stateFilters,
-		})
-		strategies = append(strategies, uiautomator2.LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().descriptionContains("` + escaped + `").clickable(true)` + stateFilters,
-		})
-		strategies = append(strategies, uiautomator2.LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().hintContains("` + escaped + `").clickable(true)` + stateFilters,
-		})
-		ciPattern := `(?is).*\Q` + escaped + `\E.*`
-		strategies = append(strategies, uiautomator2.LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().textMatches("` + ciPattern + `").clickable(true)` + stateFilters,
-		})
-		strategies = append(strategies, uiautomator2.LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().descriptionMatches("` + ciPattern + `").clickable(true)` + stateFilters,
-		})
-		strategies = append(strategies, uiautomator2.LocatorStrategy{
-			Strategy: uiautomator2.StrategyUIAutomator,
-			Value:    `new UiSelector().hintMatches("` + ciPattern + `").clickable(true)` + stateFilters,
-		})
-		// Fall back to regex match (case-insensitive) for partial/pattern matches.
-		// LooksLikeRegex(text) was true → text IS a regex. Pass it through
-		// unmodified (only escape Java-string quotes); do NOT escape regex
-		// metachars, or `.*For You.*` becomes `\.\*For You\.\*` which matches
-		// the literal string ".*For You.*" instead of "anything around For You".
-		if uiautomator2.LooksLikeRegex(sel.Text) {
-			regexEscaped := uiautomator2.EscapeQuotes(sel.Text)
-			pattern := "(?is)" + regexEscaped
-			strategies = append(strategies, uiautomator2.LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().textMatches("` + pattern + `").clickable(true)` + stateFilters,
-			})
-			strategies = append(strategies, uiautomator2.LocatorStrategy{
-				Strategy: uiautomator2.StrategyUIAutomator,
-				Value:    `new UiSelector().descriptionMatches("` + pattern + `").clickable(true)` + stateFilters,
-			})
-		}
-	}
-
-	if len(strategies) == 0 {
-		return nil, fmt.Errorf("no text selector specified")
-	}
-
-	return strategies, nil
+	return d.finder().Poll(ctx, sel, strategies, false, false)
 }
 
 // findElementWithOptions is the internal implementation with clickable preference option.

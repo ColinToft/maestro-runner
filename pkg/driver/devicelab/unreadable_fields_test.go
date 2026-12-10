@@ -320,3 +320,17 @@ func TestNotVisiblePassesOnlyOnNoMatch(t *testing.T) {
 		}
 	}
 }
+
+// In browser mode a tap refuses at once a selector the web finder cannot
+// read whole, as every other find does.
+func TestABrowserTapRefusesWhatTheWebFinderCannotReadWhole(t *testing.T) {
+	yes := true
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	d := &Driver{knownCDPType: "browser"}
+	start := time.Now()
+	_, _, err := d.findElementDirectWithContext(ctx, flow.Selector{Text: "Save", Enabled: &yes})
+	if err == nil || !strings.Contains(err.Error(), "one field per selector") || time.Since(start) > time.Second {
+		t.Errorf("findElementDirectWithContext = %v after %v, want the refusal at once", err, time.Since(start))
+	}
+}
