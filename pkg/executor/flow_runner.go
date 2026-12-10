@@ -1150,15 +1150,17 @@ func (fr *FlowRunner) executeSubFlow(subFlow flow.Flow) *core.CommandResult {
 	}
 	defer func() { fr.script.flowDir = prevDir }()
 
-	// Apply sub-flow env
-	defer fr.script.withEnvVars(subFlow.Config.Env)()
-
-	// A sub-flow naming an app is the innermost flow for every step inside it.
+	// A sub-flow naming an app is the innermost flow for every step inside
+	// it: its lifecycle steps' default and ${APP_ID}.
 	if appID := subFlow.Config.EffectiveAppID(); appID != "" {
 		prevAppID := fr.appID
-		fr.appID = fr.script.ExpandVariables(appID)
+		defer fr.script.withEnvVars(map[string]string{"APP_ID": appID})()
+		fr.appID = fr.script.GetVariable("APP_ID")
 		defer func() { fr.appID = prevAppID }()
 	}
+
+	// Apply sub-flow env
+	defer fr.script.withEnvVars(subFlow.Config.Env)()
 
 	// Execute steps
 	var lastStepDesc string

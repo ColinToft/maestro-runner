@@ -1176,13 +1176,14 @@ func TestExpandStepNeverChangesItsArgument(t *testing.T) {
 	}
 }
 
-// A condition's selectors read the variables as they are at each evaluation:
-// ExpandStep leaves them as written, and every evaluation expands a copy.
+// A condition's selectors and platform read the variables as they are at
+// each evaluation: ExpandStep leaves them as written, and every evaluation
+// expands a copy.
 func TestConditionSelectorsExpandAtEachEvaluation(t *testing.T) {
 	se := NewScriptEngine()
 	defer se.Close()
 	written := func() *flow.Condition {
-		return &flow.Condition{Visible: &flow.Selector{ID: "${X}", Below: &flow.Selector{Text: "${X}"}}, NotVisible: &flow.Selector{ID: "${X}"}}
+		return &flow.Condition{Visible: &flow.Selector{ID: "${X}", Below: &flow.Selector{Text: "${X}"}}, NotVisible: &flow.Selector{ID: "${X}"}, Platform: "${P}"}
 	}
 	when, while, asserted := written(), written(), written()
 	steps := []flow.Step{
@@ -1194,7 +1195,7 @@ func TestConditionSelectorsExpandAtEachEvaluation(t *testing.T) {
 	for _, step := range steps {
 		step = expand(se, step)
 		for _, c := range flow.StepConditions(step) {
-			if c.Visible.ID != "${X}" || c.Visible.Below.Text != "${X}" || c.NotVisible.ID != "${X}" {
+			if c.Visible.ID != "${X}" || c.Visible.Below.Text != "${X}" || c.NotVisible.ID != "${X}" || c.Platform != "${P}" {
 				t.Errorf("%s: ExpandStep changed its condition to %+v", step.Type(), c)
 			}
 		}
@@ -1212,6 +1213,7 @@ func TestConditionSelectorsExpandAtEachEvaluation(t *testing.T) {
 	}}
 	for _, value := range []string{"one", "two"} {
 		se.SetVariable("X", value)
+		se.SetVariable("P", "android")
 		for _, step := range steps {
 			seen = nil
 			var c flow.Condition
@@ -1226,9 +1228,19 @@ func TestConditionSelectorsExpandAtEachEvaluation(t *testing.T) {
 			if want := []string{value, value, value}; !reflect.DeepEqual(seen, want) {
 				t.Errorf("%s with X=%s: driver read %v", step.Type(), value, seen)
 			}
-			if c.Visible.ID != "${X}" {
+			if c.Visible.ID != "${X}" || c.Platform != "${P}" {
 				t.Errorf("%s: evaluation changed its condition to %+v", step.Type(), c)
 			}
+		}
+	}
+
+	// A platform naming another reads no selector.
+	se.SetVariable("P", "ios")
+	for _, step := range steps {
+		seen = nil
+		se.CheckCondition(context.Background(), *flow.StepConditions(step)[0], driver)
+		if len(seen) != 0 {
+			t.Errorf("%s with P=ios: driver read %v", step.Type(), seen)
 		}
 	}
 }

@@ -201,8 +201,13 @@ func (se *ScriptEngine) RunScript(script string, env map[string]string) error {
 
 // EvalCondition evaluates a script condition and returns true/false.
 func (se *ScriptEngine) EvalCondition(script string) (bool, error) {
-	// Extract JS from ${...} wrapper if present
-	script = extractJS(script)
+	// A script that is one whole ${...} is that expression; one that
+	// interpolates ${...} among other text is evaluated as interpolated.
+	if body := extractJS(script); strings.Contains(body, "${") {
+		script = se.ExpandVariables(script)
+	} else {
+		script = body
+	}
 	// Expand any remaining $VAR style variables
 	script = se.expandDollarVars(script)
 
