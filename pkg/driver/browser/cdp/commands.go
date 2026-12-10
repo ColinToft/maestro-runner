@@ -438,7 +438,7 @@ func jsSelectorTypeValue(sel flow.Selector) (string, string) {
 	case sel.TextContains != "":
 		return "textContains", sel.TextContains
 	case sel.Text != "":
-		if looksLikeRegex(sel.Text) {
+		if flow.LooksLikeRegex(sel.Text) {
 			return "textRegex", sel.Text
 		}
 		return "text", sel.Text

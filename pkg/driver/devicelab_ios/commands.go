@@ -726,7 +726,7 @@ func (d *Driver) handleLongPress(s *flow.LongPressOnStep) *core.CommandResult {
 // optional selector for the swipe area.
 func (d *Driver) resolveSwipeCoords(s *flow.SwipeStep) (float64, float64, float64, float64, error) {
 	w, h := d.screenDims()
-	if (s.Start != "" && s.End != "") {
+	if s.Start != "" && s.End != "" {
 		sx, sy, err := parsePercentageCoords(s.Start)
 		if err != nil {
 			return 0, 0, 0, 0, err
@@ -853,13 +853,13 @@ func simpleSelectorKeyValue(sel flow.Selector) (key, value string, ok bool) {
 		return "", "", false
 	}
 	if sel.ID != "" && sel.Text == "" {
-		if looksLikeRegex(sel.ID) {
+		if flow.LooksLikeRegex(sel.ID) {
 			return "", "", false
 		}
 		return "id", sel.ID, true
 	}
 	if sel.Text != "" && sel.ID == "" {
-		if looksLikeRegex(sel.Text) {
+		if flow.LooksLikeRegex(sel.Text) {
 			return "", "", false
 		}
 		return "text", sel.Text, true

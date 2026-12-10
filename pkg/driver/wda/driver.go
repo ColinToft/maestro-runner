@@ -1,11 +1,11 @@
 package wda
 
 import (
-	"os"
 	"context"
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -871,7 +871,7 @@ func (d *Driver) findElementByWDA(sel flow.Selector) (*core.ElementInfo, error) 
 	// (breaking negative assertions like assertNotVisible id+text).
 	if sel.ID != "" && sel.Text != "" {
 		idOp := "CONTAINS"
-		if looksLikeRegex(sel.ID) {
+		if flow.LooksLikeRegex(sel.ID) {
 			idOp = "MATCHES"
 		}
 		query := fmt.Sprintf("**/XCUIElementTypeAny[`name %s '%s' AND (label CONTAINS[c] '%s' OR value CONTAINS[c] '%s')%s`]",
@@ -889,7 +889,7 @@ func (d *Driver) findElementByWDA(sel flow.Selector) (*core.ElementInfo, error) 
 	if sel.ID != "" {
 		// Use CONTAINS for literal IDs, MATCHES for regex patterns
 		op := "CONTAINS"
-		if looksLikeRegex(sel.ID) {
+		if flow.LooksLikeRegex(sel.ID) {
 			op = "MATCHES"
 		}
 		query := fmt.Sprintf("**/XCUIElementTypeAny[`name %s '%s'%s`]", op, sel.ID, stateFilter)
@@ -937,12 +937,12 @@ func (d *Driver) getElementInfo(elemID string) (*core.ElementInfo, error) {
 	}
 
 	var (
-		text      string
-		elemName  string
-		x, y, w, h int
-		displayed bool
+		text                               string
+		elemName                           string
+		x, y, w, h                         int
+		displayed                          bool
 		textErr, rectErr, dispErr, nameErr error
-		wg sync.WaitGroup
+		wg                                 sync.WaitGroup
 	)
 
 	wg.Add(4)

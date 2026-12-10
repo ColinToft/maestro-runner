@@ -361,40 +361,6 @@ func TestDeepestMatchingElementEmpty(t *testing.T) {
 	}
 }
 
-// TestLooksLikeRegex tests regex detection
-func TestLooksLikeRegex(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected bool
-	}{
-		{"hello", false},
-		{"hello.*world", true}, // .* is regex
-		{"hello.+world", true}, // .+ is regex
-		{"hello.?world", true}, // .? is regex
-		{"hello.world", false}, // standalone period is NOT regex (domain-like)
-		{"^start", true},
-		{"end$", true},
-		{"[abc]", true},
-		{"a+b*c?", true},
-		{"(group)", true},
-		{"{3,5}", true},
-		{"a|b", true},
-		{"plain text", false},
-		{"hello\\.", false},             // escaped dot
-		{"mastodon.social", false},      // domain name
-		{"Join mastodon.social", false}, // button text with domain
-		{"v1.2.3", false},               // version number
-		{"file.txt", false},             // filename
-	}
-
-	for _, tc := range tests {
-		result := looksLikeRegex(tc.input)
-		if result != tc.expected {
-			t.Errorf("looksLikeRegex(%q) = %v, want %v", tc.input, result, tc.expected)
-		}
-	}
-}
-
 // TestContainsIgnoreCase tests case-insensitive contains
 func TestContainsIgnoreCase(t *testing.T) {
 	tests := []struct {
@@ -619,8 +585,8 @@ func TestFilterOutOfBounds(t *testing.T) {
 		{Label: "on-screen", Bounds: core.Bounds{X: 50, Y: 100, Width: 200, Height: 50}},
 		{Label: "off-screen-right", Bounds: core.Bounds{X: 500, Y: 100, Width: 200, Height: 50}},
 		{Label: "off-screen-below", Bounds: core.Bounds{X: 50, Y: 900, Width: 200, Height: 50}},
-		{Label: "partially-visible", Bounds: core.Bounds{X: 300, Y: 100, Width: 200, Height: 50}},  // 90/200 = 45% visible
-		{Label: "barely-off", Bounds: core.Bounds{X: 380, Y: 100, Width: 200, Height: 50}},          // 10/200 = 5% visible → filtered
+		{Label: "partially-visible", Bounds: core.Bounds{X: 300, Y: 100, Width: 200, Height: 50}}, // 90/200 = 45% visible
+		{Label: "barely-off", Bounds: core.Bounds{X: 380, Y: 100, Width: 200, Height: 50}},        // 10/200 = 5% visible → filtered
 		{Label: "full-screen", Bounds: core.Bounds{X: 0, Y: 0, Width: 390, Height: 844}},
 	}
 

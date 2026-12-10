@@ -63,7 +63,7 @@ func (dl Dialect) Strategies(sel flow.Selector, clickable Clickable) ([]LocatorS
 // regex, as a regex.
 func (dl Dialect) textGroups(text string) [][]string {
 	escaped := EscapeQuotes(text)
-	regex := LooksLikeRegex(text)
+	regex := flow.LooksLikeRegex(text)
 	var groups [][]string
 	if !regex || dl.LiteralRegexText {
 		ci := `(?is).*\Q` + escaped + `\E.*`
@@ -80,38 +80,6 @@ func (dl Dialect) textGroups(text string) [][]string {
 		groups = append(groups, []string{`textMatches("` + pattern + `")`, `descriptionMatches("` + pattern + `")`})
 	}
 	return groups
-}
-
-// LooksLikeRegex reports whether text holds an unescaped regex metacharacter:
-// a quantified dot, *, +, ?, a bracket, brace, paren or |, a leading ^ or a
-// trailing $. A bare dot ("mastodon.social") is literal.
-func LooksLikeRegex(text string) bool {
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-		if i > 0 && text[i-1] == '\\' {
-			continue
-		}
-		switch c {
-		case '.':
-			if i+1 < len(text) {
-				next := text[i+1]
-				if next == '*' || next == '+' || next == '?' {
-					return true
-				}
-			}
-		case '*', '+', '?', '[', ']', '{', '}', '|', '(', ')':
-			return true
-		case '^':
-			if i == 0 {
-				return true
-			}
-		case '$':
-			if i == len(text)-1 {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // EscapeQuotes escapes the double quotes of s for a UiSelector string
@@ -161,7 +129,7 @@ type Finder struct {
 // an index, or a regex id under RegexIDByPageSource.
 func (f Finder) byPageSource(sel flow.Selector) bool {
 	return sel.HasRelativeSelector() || sel.Width > 0 || sel.Height > 0 || sel.HasNonZeroIndex() ||
-		(f.RegexIDByPageSource && sel.ID != "" && LooksLikeRegex(sel.ID))
+		(f.RegexIDByPageSource && sel.ID != "" && flow.LooksLikeRegex(sel.ID))
 }
 
 func (f Finder) browserMode() bool { return f.Web != nil && f.Web.BrowserMode() }

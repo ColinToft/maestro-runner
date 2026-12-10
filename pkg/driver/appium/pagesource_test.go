@@ -484,38 +484,6 @@ func TestMatchesText(t *testing.T) {
 	}
 }
 
-func TestLooksLikeRegex(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected bool
-	}{
-		{"hello", false},
-		{"hello.*world", true}, // .* is regex
-		{"hello.+world", true}, // .+ is regex
-		{"hello.?world", true}, // .? is regex
-		{"hello.world", false}, // standalone period is NOT regex (domain-like)
-		{"[abc]", true},
-		{"a+b", true},
-		{"a?b", true},
-		{"a|b", true},
-		{"^start", true},
-		{"end$", true},
-		{"(group)", true},
-		{`a\*b`, false},                 // escaped
-		{"mastodon.social", false},      // domain name
-		{"Join mastodon.social", false}, // button text with domain
-		{"v1.2.3", false},               // version number
-		{"file.txt", false},             // filename
-	}
-
-	for _, tt := range tests {
-		result := looksLikeRegex(tt.input)
-		if result != tt.expected {
-			t.Errorf("looksLikeRegex(%s) = %v, expected %v", tt.input, result, tt.expected)
-		}
-	}
-}
-
 func TestMatchesID(t *testing.T) {
 	tests := []struct {
 		name    string

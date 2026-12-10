@@ -95,3 +95,46 @@ func TestFindElementFailsAtOnceOnMalformedIndex(t *testing.T) {
 		t.Errorf("no match: err = %v, want flow.ErrNoMatch", err)
 	}
 }
+
+// Text is a regex only by flow.LooksLikeRegex: a $ or ^ inside, or an
+// escaped symbol, is literal text, which the runner's literal query answers.
+func TestSelectorsReadRegexByTheSharedRule(t *testing.T) {
+	cases := []struct {
+		sel     flow.Selector
+		literal bool // simpleSelectorKeyValue sends it to the runner's query
+	}{
+		{flow.Selector{Text: "Price $5"}, true},
+		{flow.Selector{Text: "5^2"}, true},
+		{flow.Selector{Text: `a\.b`}, true},
+		{flow.Selector{Text: `Step \d`}, false},
+		{flow.Selector{Text: "mastodon.social"}, true},
+		{flow.Selector{ID: "price$tag"}, true},
+		{flow.Selector{Text: "Total$"}, false},
+		{flow.Selector{Text: "^Login"}, false},
+		{flow.Selector{Text: "Log.*"}, false},
+		{flow.Selector{ID: `row_\d+`}, false},
+	}
+	for _, c := range cases {
+		if _, _, ok := simpleSelectorKeyValue(c.sel); ok != c.literal {
+			t.Errorf("%s: simpleSelectorKeyValue ok = %v, want %v", c.sel.Describe(), ok, c.literal)
+		}
+	}
+
+	texts := []struct {
+		pattern, text string
+		want          bool
+	}{
+		{"Price $5", "Price $5", true},
+		{"price $5", "Total: Price $5.00", true},
+		{"Price $5", "Price 5", false},
+		{`Item \d`, "Item 1", true},
+		{`Item \d+`, "Item 12", true},
+		{"^Log", "Login", true},
+		{"^Log", "Blog", false},
+	}
+	for _, c := range texts {
+		if got := matchesText(c.pattern, c.text); got != c.want {
+			t.Errorf("matchesText(%q, %q) = %v, want %v", c.pattern, c.text, got, c.want)
+		}
+	}
+}

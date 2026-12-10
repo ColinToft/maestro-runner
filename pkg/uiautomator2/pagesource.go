@@ -258,7 +258,7 @@ func matchesID(pattern, id string) bool {
 // case-insensitive substring.
 func matchesText(pattern, text, contentDesc, hintText string) bool {
 	// Check if pattern looks like a regex
-	if LooksLikeRegex(pattern) {
+	if flow.LooksLikeRegex(pattern) {
 		re, err := regexp.Compile("(?i)" + pattern)
 		if err != nil {
 			// Invalid regex - fall back to literal matching
