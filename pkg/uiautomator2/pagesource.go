@@ -9,7 +9,6 @@ import (
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
-	"github.com/devicelab-dev/maestro-runner/pkg/uiautomator2"
 )
 
 // ParsedElement represents an element from page source XML.
@@ -32,10 +31,9 @@ type ParsedElement struct {
 	Depth       int            // depth in hierarchy (for deepestMatchingElement)
 }
 
-// ParsePageSource parses Android UI hierarchy XML into elements.
-// Supports both formats:
-// - UIAutomator dump: uses class name as element tag (e.g., <android.widget.FrameLayout>)
-// - Appium format: uses <node> elements
+// ParsePageSource parses Android UI hierarchy XML into elements, from
+// either a UIAutomator dump (the class name as the tag) or Appium's
+// <node> elements.
 func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 	// Use a flexible decoder that handles any element names
 	decoder := xml.NewDecoder(strings.NewReader(xmlData))
@@ -75,7 +73,7 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 					case "hint":
 						elem.HintText = attr.Value
 					case "class":
-						elem.ClassName = attr.Value // Override if class attr exists
+						elem.ClassName = attr.Value // overrides the tag
 					case "bounds":
 						elem.Bounds = parseBounds(attr.Value)
 					case "enabled":
@@ -141,7 +139,7 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 	return elements, nil
 }
 
-// flattenElement flattens a tree of elements into a list, setting depth and parent.
+// flattenElement flattens a tree into a list, setting depth and parent.
 func flattenElement(elem *ParsedElement, depth int) []*ParsedElement {
 	elem.Depth = depth
 	result := []*ParsedElement{elem}
@@ -173,19 +171,6 @@ func parseBounds(s string) core.Bounds {
 		Width:  x2 - x1,
 		Height: y2 - y1,
 	}
-}
-
-// FilterOutOfBounds removes elements that are less than 10% visible on screen.
-// This matches Maestro's filterOutOfBounds behavior — page source XML includes
-// elements from the full accessibility tree, not just the visible viewport.
-func FilterOutOfBounds(elements []*ParsedElement, screenWidth, screenHeight int) []*ParsedElement {
-	result := make([]*ParsedElement, 0, len(elements))
-	for _, e := range elements {
-		if e.Bounds.VisiblePercentage(screenWidth, screenHeight) >= 0.1 {
-			result = append(result, e)
-		}
-	}
-	return result
 }
 
 // FilterBySelector filters elements by non-relative selector properties.
@@ -263,8 +248,8 @@ func withinTolerance(actual, expected, tolerance int) bool {
 	return diff <= tolerance
 }
 
-// matchesID checks if an ID pattern matches the given resource ID.
-// Always tries regex matching first; falls back to substring contains on compile error.
+// matchesID matches id against pattern as a regex, or as a substring when
+// pattern does not compile.
 func matchesID(pattern, id string) bool {
 	re, err := regexp.Compile(pattern)
 	if err != nil {
@@ -273,13 +258,12 @@ func matchesID(pattern, id string) bool {
 	return re.MatchString(id)
 }
 
-// matchesText checks if pattern matches the element's text, content-desc, or hint.
-// If pattern looks like a regex (contains metacharacters), use regex matching.
-// Otherwise, use case-insensitive contains matching.
-// This matches Maestro's behavior: it checks text, hintText, and accessibilityText.
+// matchesText matches pattern against an element's text, content-desc or
+// hint, as Maestro does: as a regex when it looks like one, else as a
+// case-insensitive substring.
 func matchesText(pattern, text, contentDesc, hintText string) bool {
 	// Check if pattern looks like a regex
-	if uiautomator2.LooksLikeRegex(pattern) {
+	if LooksLikeRegex(pattern) {
 		re, err := regexp.Compile("(?i)" + pattern)
 		if err != nil {
 			// Invalid regex - fall back to literal matching
@@ -493,8 +477,8 @@ func sortByDistanceXReverse(elements []*ParsedElement, refX int) {
 	}
 }
 
-// FilterContainsDescendants returns elements that contain ALL specified descendants.
-// Each descendant selector must match at least one child within the element's bounds.
+// FilterContainsDescendants returns the elements whose bounds hold a match
+// for every descendant selector.
 func FilterContainsDescendants(elements []*ParsedElement, allElements []*ParsedElement, descendants []*flow.Selector) []*ParsedElement {
 	var result []*ParsedElement
 
@@ -524,8 +508,8 @@ func containsAllDescendants(parent *ParsedElement, allElements []*ParsedElement,
 	return true
 }
 
-// DeepestMatchingElement returns the element with the highest depth (deepest in hierarchy).
-// This helps avoid tapping on container elements when a more specific child matches.
+// DeepestMatchingElement returns the deepest element, so a tap prefers the
+// most specific match to its containers.
 func DeepestMatchingElement(elements []*ParsedElement) *ParsedElement {
 	if len(elements) == 0 {
 		return nil
@@ -556,45 +540,9 @@ func SortClickableFirst(elements []*ParsedElement) []*ParsedElement {
 	return append(clickable, nonClickable...)
 }
 
-// FilterScrollable returns only scrollable elements from the list.
-// Used to find scrollable containers for swipe operations.
-func FilterScrollable(elements []*ParsedElement) []*ParsedElement {
-	var result []*ParsedElement
-	for _, elem := range elements {
-		if elem.Scrollable && elem.Bounds.Width > 0 && elem.Bounds.Height > 0 {
-			result = append(result, elem)
-		}
-	}
-	return result
-}
-
-// FindLargestScrollable returns the scrollable element with the largest area.
-// Returns nil if no scrollable elements are found.
-func FindLargestScrollable(elements []*ParsedElement) *ParsedElement {
-	scrollables := FilterScrollable(elements)
-	if len(scrollables) == 0 {
-		return nil
-	}
-
-	largest := scrollables[0]
-	largestArea := largest.Bounds.Width * largest.Bounds.Height
-
-	for _, elem := range scrollables[1:] {
-		area := elem.Bounds.Width * elem.Bounds.Height
-		if area > largestArea {
-			largest = elem
-			largestArea = area
-		}
-	}
-
-	return largest
-}
-
-// GetClickableElement returns the element to tap on.
-// If the element itself is clickable, returns it.
-// If not clickable, walks up the parent chain to find the first clickable parent.
-// Returns the original element if no clickable parent is found.
-// This handles React Native pattern where text nodes aren't clickable but their containers are.
+// GetClickableElement returns the element a tap on elem lands on: elem
+// when clickable, else its nearest clickable ancestor (React Native text
+// sits in a clickable container), else elem.
 func GetClickableElement(elem *ParsedElement) *ParsedElement {
 	if elem == nil {
 		return nil
@@ -616,6 +564,59 @@ func GetClickableElement(elem *ParsedElement) *ParsedElement {
 
 	// No clickable parent found - return original element
 	return elem
+}
+
+// PageSource resolves selectors in a UiAutomator2 server's page source.
+type PageSource struct {
+	// Source fetches the page source XML.
+	Source func() (string, error)
+	// SkipHidden leaves elements marked displayed="false" out of the tree.
+	SkipHidden bool
+	// ScreenSize, when it answers, leaves out of the tree every element
+	// less than 10% on screen.
+	ScreenSize func() (width, height int, err error)
+}
+
+// Find resolves sel, relative or not, in one page source fetch. The info
+// carries the bounds of the match's clickable parent, where a tap lands.
+func (p PageSource) Find(sel flow.Selector) (*core.ElementInfo, error) {
+	source, err := p.Source()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get page source: %w", err)
+	}
+	elements, err := ParsePageSource(source)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse page source: %w", err)
+	}
+	selected, err := flow.Resolve(pageTree(p.keep(elements)), sel)
+	if err != nil {
+		return nil, err
+	}
+	return &core.ElementInfo{
+		Text:    selected.Text,
+		Bounds:  GetClickableElement(selected).Bounds,
+		Enabled: selected.Enabled,
+		Visible: selected.Displayed,
+	}, nil
+}
+
+// keep is the elements p leaves in the tree.
+func (p PageSource) keep(elements []*ParsedElement) []*ParsedElement {
+	onScreen := func(*ParsedElement) bool { return true }
+	if p.ScreenSize != nil {
+		if width, height, err := p.ScreenSize(); err == nil {
+			onScreen = func(e *ParsedElement) bool {
+				return e.Bounds.VisiblePercentage(width, height) >= 0.1
+			}
+		}
+	}
+	kept := make([]*ParsedElement, 0, len(elements))
+	for _, e := range elements {
+		if (!p.SkipHidden || e.Displayed) && onScreen(e) {
+			kept = append(kept, e)
+		}
+	}
+	return kept
 }
 
 // pageTree is a parsed page source as flow.Resolve reads it.

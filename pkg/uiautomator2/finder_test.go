@@ -248,12 +248,9 @@ type fakePageSource struct {
 	calls int
 }
 
-func (p *fakePageSource) once(flow.Selector) (*Element, *core.ElementInfo, error) {
+func (p *fakePageSource) once(flow.Selector) (*core.ElementInfo, error) {
 	p.calls++
-	if p.err != nil {
-		return nil, nil, p.err
-	}
-	return nil, p.info, nil
+	return p.info, p.err
 }
 
 var (

@@ -1,6 +1,10 @@
 package uiautomator2
 
 import (
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
@@ -310,6 +314,8 @@ func TestWithinTolerance(t *testing.T) {
 		{100, 100, 5, true},
 		{102, 100, 5, true},
 		{98, 100, 5, true},
+		{105, 100, 5, true},
+		{95, 100, 5, true},
 		{106, 100, 5, false},
 		{94, 100, 5, false},
 	}
@@ -419,6 +425,7 @@ func TestMatchesID(t *testing.T) {
 		{"regex no match", "^login$", "com.app:id/login", false},
 		{"wildcard match", "item_.*", "item_abc", true},
 		{"invalid regex fallback", "[invalid", "test[invalid", true},
+		{"invalid regex, no substring", "[invalid", "test", false},
 	}
 
 	for _, tt := range tests {
@@ -689,37 +696,336 @@ func TestSortByDistanceXReverse(t *testing.T) {
 	}
 }
 
-func TestFilterOutOfBounds(t *testing.T) {
-	screenW, screenH := 1080, 1920
-
+// keep leaves in the tree only what every option set lets through: a hidden
+// element under SkipHidden, and one less than 10% on a screen that answers
+// its size, are left out.
+func TestPageSourceKeepsWhatEveryOptionLetsThrough(t *testing.T) {
+	el := func(text string, x, y int, displayed bool) *ParsedElement {
+		return &ParsedElement{Text: text, Displayed: displayed, Bounds: core.Bounds{X: x, Y: y, Width: 200, Height: 80}}
+	}
 	elements := []*ParsedElement{
-		{Text: "on-screen", Bounds: core.Bounds{X: 100, Y: 200, Width: 200, Height: 80}},
-		{Text: "off-screen-right", Bounds: core.Bounds{X: 1200, Y: 200, Width: 200, Height: 80}},
-		{Text: "off-screen-below", Bounds: core.Bounds{X: 100, Y: 2000, Width: 200, Height: 80}},
-		{Text: "partially-visible", Bounds: core.Bounds{X: 980, Y: 200, Width: 200, Height: 80}},  // 100/200 = 50% visible
-		{Text: "barely-off", Bounds: core.Bounds{X: 1070, Y: 200, Width: 200, Height: 80}},         // 10/200 = 5% visible → filtered
-		{Text: "full-screen", Bounds: core.Bounds{X: 0, Y: 0, Width: 1080, Height: 1920}},
+		el("on", 100, 200, true),
+		el("hidden", 100, 200, false),
+		el("off right", 1200, 200, true),
+		el("off below", 100, 2000, true),
+		el("half on", 980, 200, true), // 100 of 200 wide on screen
+		el("5% on", 1070, 200, true),  // 10 of 200 wide on screen
+		el("hidden and off", 1200, 200, false),
 	}
-
-	result := FilterOutOfBounds(elements, screenW, screenH)
-
-	expected := map[string]bool{
-		"on-screen":         true,
-		"partially-visible": true,
-		"full-screen":       true,
+	screen := func() (int, int, error) { return 1080, 1920, nil }
+	noScreen := func() (int, int, error) { return 0, 0, errors.New("no size") }
+	all := "on,hidden,off right,off below,half on,5% on,hidden and off"
+	cases := []struct {
+		name string
+		p    PageSource
+		want string
+	}{
+		{"no options", PageSource{}, all},
+		{"a screen with no size", PageSource{ScreenSize: noScreen}, all},
+		{"SkipHidden", PageSource{SkipHidden: true}, "on,off right,off below,half on,5% on"},
+		{"a screen", PageSource{ScreenSize: screen}, "on,hidden,half on"},
+		{"SkipHidden and a screen", PageSource{SkipHidden: true, ScreenSize: screen}, "on,half on"},
+		{"SkipHidden and a screen with no size", PageSource{SkipHidden: true, ScreenSize: noScreen}, "on,off right,off below,half on,5% on"},
 	}
-
-	if len(result) != len(expected) {
-		t.Errorf("FilterOutOfBounds returned %d elements, want %d", len(result), len(expected))
-		for _, e := range result {
-			t.Logf("  kept: %s (visible=%.2f)", e.Text, e.Bounds.VisiblePercentage(screenW, screenH))
+	for _, c := range cases {
+		var got []string
+		for _, e := range c.p.keep(elements) {
+			got = append(got, e.Text)
 		}
-		return
-	}
-
-	for _, e := range result {
-		if !expected[e.Text] {
-			t.Errorf("unexpected element kept: %s", e.Text)
+		if strings.Join(got, ",") != c.want {
+			t.Errorf("%s: kept %v, want %s", c.name, got, c.want)
 		}
+	}
+}
+
+// Find reads the tree keep leaves: under SkipHidden a hidden element matches
+// no target, anchor or descendant.
+func TestPageSourceFindReadsOnlyTheKeptTree(t *testing.T) {
+	const source = `<hierarchy>
+<node text="Row" bounds="[0,0][100,100]" displayed="true">
+<node text="Save" bounds="[10,10][50,50]" displayed="false"/>
+</node>
+<node text="Save" bounds="[0,200][100,250]" displayed="true"/>
+</hierarchy>`
+	cases := []struct {
+		sel                 flow.Selector
+		wantAll, wantShownY int // the match's y, or -1 for none
+	}{
+		{flow.Selector{Text: "Save"}, 10, 200},
+		{flow.Selector{Text: "Row", ContainsDescendants: []*flow.Selector{{Text: "Save"}}}, 0, -1},
+		{flow.Selector{Text: "Row", Above: &flow.Selector{Text: "Save"}}, 0, 0},
+		{flow.Selector{Text: "Row", ContainsChild: &flow.Selector{Text: "Save"}}, 0, -1},
+	}
+	y := func(p PageSource, sel flow.Selector) int {
+		info, err := p.Find(sel)
+		if errors.Is(err, flow.ErrNoMatch) {
+			return -1
+		}
+		if err != nil {
+			t.Fatalf("%s: Find = %v", sel.Describe(), err)
+		}
+		return info.Bounds.Y
+	}
+	src := func() (string, error) { return source, nil }
+	for _, c := range cases {
+		if got := y(PageSource{Source: src}, c.sel); got != c.wantAll {
+			t.Errorf("%s: found y=%d, want %d", c.sel.Describe(), got, c.wantAll)
+		}
+		if got := y(PageSource{Source: src, SkipHidden: true}, c.sel); got != c.wantShownY {
+			t.Errorf("%s under SkipHidden: found y=%d, want %d", c.sel.Describe(), got, c.wantShownY)
+		}
+	}
+}
+
+// Find describes the match by its own text and state and by the bounds of
+// its clickable parent, where a tap lands; it wraps a fetch or parse error.
+func TestPageSourceFindAnswersWithTheTapTarget(t *testing.T) {
+	src := func(s string, err error) func() (string, error) {
+		return func() (string, error) { return s, err }
+	}
+	info, err := PageSource{Source: src(`<hierarchy>
+<node bounds="[0,0][100,100]" clickable="true">
+<node text="Save" bounds="[10,10][50,50]" enabled="true" displayed="false"/>
+</node></hierarchy>`, nil)}.Find(flow.Selector{Text: "Save"})
+	want := core.ElementInfo{Text: "Save", Bounds: core.Bounds{Width: 100, Height: 100}, Enabled: true}
+	if err != nil || !reflect.DeepEqual(*info, want) {
+		t.Errorf("Find = %+v (%v), want %+v", info, err, want)
+	}
+	boom := errors.New("boom")
+	if _, err := (PageSource{Source: src("", boom)}).Find(flow.Selector{Text: "a"}); !errors.Is(err, boom) {
+		t.Errorf("Find on a fetch error = %v, want it wrapped", err)
+	}
+	if _, err := (PageSource{Source: src("<node", nil)}).Find(flow.Selector{Text: "a"}); err == nil || !strings.Contains(err.Error(), "parse") {
+		t.Errorf("Find on bad XML = %v, want a parse error", err)
+	}
+}
+
+// makeElement is a tiny helper for building ParsedElement test fixtures.
+func makeElement(x, y, w, h, depth int) *ParsedElement {
+	return &ParsedElement{
+		Bounds: core.Bounds{X: x, Y: y, Width: w, Height: h},
+		Depth:  depth,
+	}
+}
+
+func TestMatchesText(t *testing.T) {
+	cases := []struct {
+		name                         string
+		pattern, text, content, hint string
+		want                         bool
+	}{
+		{"literal text match", "Login", "Login Button", "", "", true},
+		{"literal case-insensitive", "LOGIN", "login button", "", "", true},
+		{"literal content-desc", "submit", "", "Submit form", "", true},
+		{"literal hint", "search", "", "", "Search...", true},
+		{"literal no match", "logout", "Login", "", "", false},
+		{"regex match text", "^Login$", "Login", "", "", true},
+		{"regex no match", "^Login$", "Logout", "", "", false},
+		{"regex match content-desc", "^Submit$", "", "Submit", "", true},
+	}
+	for _, c := range cases {
+		if got := matchesText(c.pattern, c.text, c.content, c.hint); got != c.want {
+			t.Errorf("%s: matchesText(%q,%q,%q,%q) = %v, want %v",
+				c.name, c.pattern, c.text, c.content, c.hint, got, c.want)
+		}
+	}
+}
+
+// Each position filter counts an element flush with the anchor's edge as on
+// that side.
+func TestPositionFiltersCountAFlushEdge(t *testing.T) {
+	cases := []struct {
+		name   string
+		filter func([]*ParsedElement, *ParsedElement) []*ParsedElement
+		anchor *ParsedElement
+		flush  *ParsedElement
+		over   *ParsedElement // crosses the edge by one pixel
+	}{
+		{"below", FilterBelow, makeElement(0, 100, 50, 50, 0), makeElement(0, 150, 10, 10, 0), makeElement(0, 149, 10, 10, 0)},
+		{"above", FilterAbove, makeElement(0, 100, 50, 50, 0), makeElement(0, 0, 10, 100, 0), makeElement(0, 0, 10, 101, 0)},
+		{"left of", FilterLeftOf, makeElement(100, 0, 50, 10, 0), makeElement(60, 0, 40, 10, 0), makeElement(61, 0, 40, 10, 0)},
+		{"right of", FilterRightOf, makeElement(100, 0, 50, 10, 0), makeElement(150, 0, 10, 10, 0), makeElement(149, 0, 10, 10, 0)},
+		{"child of", FilterChildOf, makeElement(0, 0, 100, 100, 0), makeElement(0, 0, 100, 100, 1), makeElement(-1, 0, 10, 10, 1)},
+	}
+	for _, c := range cases {
+		got := c.filter([]*ParsedElement{c.flush, c.over}, c.anchor)
+		if len(got) != 1 || got[0] != c.flush {
+			t.Errorf("%s: kept %d elements, want only the flush one", c.name, len(got))
+		}
+	}
+}
+
+// pageTree.Relate applies the filter each relation names.
+func TestPageTreeRelateAppliesEachRelation(t *testing.T) {
+	anchor := makeElement(0, 100, 50, 50, 0)
+	below := makeElement(0, 200, 10, 10, 0)
+	above := makeElement(0, 50, 10, 10, 0)
+	elems := []*ParsedElement{below, above}
+	cases := []struct {
+		r      flow.Relation
+		expect int
+	}{
+		{flow.RelBelow, 1},
+		{flow.RelAbove, 1},
+		{flow.RelLeftOf, 0}, // none has a right edge left of x=0
+		{flow.RelRightOf, 0},
+		{flow.RelChildOf, 0},
+		{flow.RelContainsChild, 0},
+		{flow.RelInsideOf, 0},
+	}
+	for _, c := range cases {
+		if got := pageTree(elems).Relate(elems, anchor, c.r); len(got) != c.expect {
+			t.Errorf("relation %v: got %d results, want %d", c.r, len(got), c.expect)
+		}
+	}
+}
+
+func TestContainsAllDescendants(t *testing.T) {
+	parent := makeElement(0, 0, 100, 100, 0)
+	innerA := &ParsedElement{Text: "Submit", Bounds: core.Bounds{X: 10, Y: 10, Width: 50, Height: 20}}
+	innerB := &ParsedElement{ResourceID: "com.app:id/username", Bounds: core.Bounds{X: 10, Y: 50, Width: 50, Height: 20}}
+	outsideC := &ParsedElement{Text: "Cancel", Bounds: core.Bounds{X: 200, Y: 200, Width: 50, Height: 20}}
+	all := []*ParsedElement{parent, innerA, innerB, outsideC}
+	cases := []struct {
+		desc []*flow.Selector
+		want bool
+	}{
+		{[]*flow.Selector{{Text: "Submit"}, {ID: "username"}}, true},
+		// Cancel lies outside the parent.
+		{[]*flow.Selector{{Text: "Submit"}, {Text: "Cancel"}}, false},
+		{[]*flow.Selector{{Text: "DoesNotExist"}}, false},
+	}
+	for i, c := range cases {
+		if got := containsAllDescendants(parent, all, c.desc); got != c.want {
+			t.Errorf("case %d: containsAllDescendants = %v, want %v", i, got, c.want)
+		}
+	}
+}
+
+func TestFilterInsideOf(t *testing.T) {
+	anchor := makeElement(0, 0, 100, 100, 0)
+	elems := []*ParsedElement{
+		makeElement(40, 40, 10, 10, 0),   // center (45,45) inside
+		makeElement(90, 90, 20, 20, 0),   // center (100,100) on the edge
+		makeElement(150, 150, 10, 10, 0), // center way outside
+	}
+	got := FilterInsideOf(elems, anchor)
+	if len(got) != 2 || got[0] != elems[0] || got[1] != elems[1] {
+		t.Errorf("FilterInsideOf = %v, want the first two", got)
+	}
+}
+
+func TestParsePageSourceReadsBothFormats(t *testing.T) {
+	cases := []struct {
+		name, xml string
+	}{
+		{"node tags", `<hierarchy><node class="android.widget.TextView" text="hello" bounds="[10,10][100,40]"/></hierarchy>`},
+		{"class-name tags", `<hierarchy><android.widget.TextView text="hello" bounds="[10,10][100,40]"/></hierarchy>`},
+	}
+	for _, c := range cases {
+		elems, err := ParsePageSource(c.xml)
+		if err != nil || len(elems) != 1 {
+			t.Fatalf("%s: ParsePageSource = %v, %v", c.name, elems, err)
+		}
+		got := fmt.Sprintf("%s %s %+v", elems[0].ClassName, elems[0].Text, elems[0].Bounds)
+		if want := "android.widget.TextView hello {X:10 Y:10 Width:90 Height:30}"; got != want {
+			t.Errorf("%s: parsed %q, want %q", c.name, got, want)
+		}
+	}
+	for _, bad := range []string{"", "<not closed", "<root/>"} {
+		if _, err := ParsePageSource(bad); err == nil {
+			t.Errorf("ParsePageSource(%q) = nil error, want one", bad)
+		}
+	}
+}
+
+func TestGetClickableElement(t *testing.T) {
+	if e := GetClickableElement(nil); e != nil {
+		t.Error("GetClickableElement(nil) should return nil")
+	}
+	self := &ParsedElement{Clickable: true}
+	if e := GetClickableElement(self); e != self {
+		t.Error("self-clickable should return itself")
+	}
+	grandparent := &ParsedElement{Clickable: true}
+	parent := &ParsedElement{Parent: grandparent}
+	child := &ParsedElement{Parent: parent}
+	if e := GetClickableElement(child); e != grandparent {
+		t.Errorf("expected grandparent, got %+v", e)
+	}
+	deadend := &ParsedElement{}
+	if e := GetClickableElement(deadend); e != deadend {
+		t.Error("no clickable parent → return original")
+	}
+}
+
+// The page source matches css on the class, checked on the checked attribute.
+func TestPageSourceReadsCSSAndChecked(t *testing.T) {
+	yes, no := true, false
+	button := &ParsedElement{Text: "Save", ClassName: "android.widget.Button", Selected: true, Checked: false}
+	cases := []struct {
+		name string
+		sel  flow.Selector
+		want bool
+	}{
+		{"text and its class", flow.Selector{Text: "Save", CSS: "android.widget.Button"}, true},
+		{"text and another class", flow.Selector{Text: "Save", CSS: "android.widget.TextView"}, false},
+		{"checked on a selected, unchecked element", flow.Selector{Text: "Save", Checked: &yes}, false},
+		{"unchecked on a selected, unchecked element", flow.Selector{Text: "Save", Checked: &no}, true},
+	}
+	for _, c := range cases {
+		if got := matchesSelector(button, c.sel); got != c.want {
+			t.Errorf("%s: matchesSelector = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A relative selector applies every anchor it sets, its states whatever else
+// it sets, and an anchor's own index.
+func TestRelativeSelectorReadsEveryAnchorAndState(t *testing.T) {
+	no := false
+	el := func(text string, y int, enabled bool) *ParsedElement {
+		return &ParsedElement{Text: text, Bounds: core.Bounds{X: 0, Y: y, Width: 100, Height: 10}, Enabled: enabled, Displayed: true}
+	}
+	all := []*ParsedElement{el("Header", 0, true), el("Alpha", 20, true), el("Beta", 40, true), el("Footer", 60, false)}
+	cases := []struct {
+		name string
+		sel  flow.Selector
+		want string // "" when nothing matches
+	}{
+		{"below one anchor", flow.Selector{Text: "Beta", Below: &flow.Selector{Text: "Header"}}, "Beta"},
+		{"below and above", flow.Selector{Text: "Alpha", Below: &flow.Selector{Text: "Header"}, Above: &flow.Selector{Text: "Beta"}}, "Alpha"},
+		{"above fails though below holds", flow.Selector{Text: "Footer", Below: &flow.Selector{Text: "Header"}, Above: &flow.Selector{Text: "Beta"}}, ""},
+		{"a state beside an anchor alone", flow.Selector{Enabled: &no, Below: &flow.Selector{Text: "Alpha"}}, "Footer"},
+		{"a state no candidate has", flow.Selector{Enabled: &no, Above: &flow.Selector{Text: "Footer"}}, ""},
+		{"an indexed anchor", flow.Selector{Text: "Alpha", Below: &flow.Selector{Text: "^(Header|Beta)$", Index: "1"}}, ""},
+	}
+	for _, c := range cases {
+		got := ""
+		if el, err := flow.Resolve(pageTree(all), c.sel); err == nil {
+			got = el.Text
+		}
+		if got != c.want {
+			t.Errorf("%s: found %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// An anchor is read by its own bounds, indexed or not; only the element a tap
+// lands on is its clickable parent.
+func TestAnchorIsReadByItsOwnBounds(t *testing.T) {
+	row := &ParsedElement{Clickable: true, Bounds: core.Bounds{X: 0, Y: 0, Width: 100, Height: 200}}
+	title := &ParsedElement{Text: "Title", Bounds: core.Bounds{X: 0, Y: 0, Width: 100, Height: 20}, Parent: row}
+	item := &ParsedElement{Text: "Item", Bounds: core.Bounds{X: 0, Y: 50, Width: 100, Height: 20}, Parent: row}
+	all := []*ParsedElement{row, title, item}
+	for _, index := range []string{"", "0", "-1"} {
+		sel := flow.Selector{Text: "Item", Below: &flow.Selector{Text: "Title", Index: index}}
+		got, err := flow.Resolve(pageTree(all), sel)
+		if err != nil || got != item {
+			t.Errorf("anchor index %q: Resolve = %+v (%v), want Item", index, got, err)
+		}
+	}
+	if got := GetClickableElement(item); got != row {
+		t.Errorf("GetClickableElement(Item) = %+v, want its clickable row", got)
 	}
 }

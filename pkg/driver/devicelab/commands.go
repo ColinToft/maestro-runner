@@ -864,49 +864,6 @@ func (d *Driver) swipe(step *flow.SwipeStep) *core.CommandResult {
 	return d.swipeWithMaestroCoordinates(direction, width, height, step.Duration)
 }
 
-// findScrollableElement waits for and finds a scrollable element.
-func (d *Driver) findScrollableElement(timeoutMs int) (*core.ElementInfo, int) {
-	timeout := time.Duration(timeoutMs) * time.Millisecond
-	deadline := time.Now().Add(timeout)
-	pollInterval := 500 * time.Millisecond
-
-	for time.Now().Before(deadline) {
-		source, err := d.client.Source()
-		if err != nil {
-			time.Sleep(pollInterval)
-			continue
-		}
-
-		elements, err := ParsePageSource(source)
-		if err != nil {
-			time.Sleep(pollInterval)
-			continue
-		}
-
-		scrollables := FilterScrollable(elements)
-
-		if len(scrollables) == 1 {
-			elem := scrollables[0]
-			return &core.ElementInfo{
-				Bounds: elem.Bounds,
-			}, 1
-		}
-
-		if len(scrollables) > 1 {
-			largest := FindLargestScrollable(elements)
-			if largest != nil {
-				return &core.ElementInfo{
-					Bounds: largest.Bounds,
-				}, len(scrollables)
-			}
-		}
-
-		time.Sleep(pollInterval)
-	}
-
-	return nil, 0
-}
-
 // Swipe coordinates match Maestro Android behavior:
 // UP:    50%,50% → 50%,10%
 // DOWN:  50%,20% → 50%,90%
