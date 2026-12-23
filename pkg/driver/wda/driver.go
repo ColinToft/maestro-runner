@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -469,42 +470,79 @@ func (d *Driver) noteWDARescue() {
 func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector) (*core.ElementInfo, error) {
 	// WDA strategies + page source, adaptively ordered
 	wda := wdaReads(sel)
-	var lastErr error
+	return d.poll(ctx, 50*time.Millisecond, func() (*core.ElementInfo, error) {
+		psFirst := d.pageSourceFirst() || !wda
 
-	for {
-		select {
-		case <-ctx.Done():
-			if lastErr != nil {
-				return nil, fmt.Errorf("%s: %w", ctx.Err(), lastErr)
+		var psErr error
+		if psFirst {
+			info, err := d.findElementByPageSourceOnce(sel)
+			if err == nil {
+				return info, nil
 			}
-			return nil, fmt.Errorf("element '%s' not found: %w", sel.Describe(), ctx.Err())
-		default:
-			psFirst := d.pageSourceFirst() || !wda
-
-			if psFirst {
-				if info, err := d.findElementByPageSourceOnce(sel); err == nil {
-					return info, nil
-				} else {
-					lastErr = err
-				}
-			}
-
-			if wda {
-				if info, err := d.findElementByWDA(sel); err == nil {
-					return info, nil
-				}
-			}
-
-			if !psFirst {
-				if info, err := d.findElementByPageSourceOnce(sel); err == nil {
-					d.noteWDARescue()
-					return info, nil
-				} else {
-					lastErr = err
-				}
-			}
-			time.Sleep(50 * time.Millisecond)
+			psErr = err
 		}
+
+		if wda {
+			if info, err := d.findElementByWDA(sel); err == nil {
+				return info, nil
+			}
+		}
+
+		if !psFirst {
+			info, err := d.findElementByPageSourceOnce(sel)
+			if err == nil {
+				d.noteWDARescue()
+				return info, nil
+			}
+			psErr = err
+		}
+		return nil, psErr
+	})
+}
+
+// lateReadCap is how long past its timeout a wait may still run for a read to
+// complete: time for the read in flight and for the one after it.
+var lateReadCap = 120 * time.Second
+
+// poll calls read until it returns an element, or ctx's deadline passes. It is
+// the one place a wait gives up, and it holds the rule: a wait fails as unmet
+// only on a completed read: one that matched nothing (flow.ErrNoMatch) or found
+// what waitGone wants gone (errStillVisible). A read in flight at the deadline is judged by its answer;
+// if it failed, one more is made. Every request ends by lateReadCap past the
+// deadline, and a wait still without a completed read then fails with core.ErrNoRead.
+func (d *Driver) poll(ctx context.Context, pause time.Duration, read func() (*core.ElementInfo, error)) (*core.ElementInfo, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return nil, fmt.Errorf("a wait needs a deadline")
+	}
+	d.client.endBy = deadline.Add(lateReadCap)
+	defer func() { d.client.endBy = time.Time{} }()
+
+	unmet := func(err error) bool { return errors.Is(err, flow.ErrNoMatch) || errors.Is(err, errStillVisible) }
+
+	var err error // of the last read
+	for {
+		if ended := d.parentContext().Err(); ended != nil {
+			if unmet(err) {
+				return nil, fmt.Errorf("%w: %w", ended, err)
+			}
+			return nil, fmt.Errorf("%w: %w", core.ErrNoRead, ended)
+		}
+		last := !time.Now().Before(deadline)
+		var info *core.ElementInfo
+		if info, err = read(); err == nil {
+			return info, nil
+		}
+		if !time.Now().Before(deadline) {
+			if unmet(err) {
+				return nil, fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
+			}
+			if last {
+				return nil, fmt.Errorf("%w: %w", core.ErrNoRead, err)
+			}
+			logger.Warn("[wda] the read in flight at the deadline failed (%v), reading once more", err)
+		}
+		time.Sleep(pause)
 	}
 }
 
@@ -546,6 +584,7 @@ func (d *Driver) stabilizeFrame(sel flow.Selector, info *core.ElementInfo) *core
 		return info
 	}
 	resolve := d.findElementByPageSourceOnce
+	byID := false
 	deadline := time.Now().Add(2500 * time.Millisecond)
 	prev := info
 	errStreak := 0
@@ -553,12 +592,26 @@ func (d *Driver) stabilizeFrame(sel flow.Selector, info *core.ElementInfo) *core
 		next, err := resolve(sel)
 		if err != nil {
 			// A selector resolvable only via WDA predicate queries (not page
-			// source) would never converge here — bail to the original
-			// resolution after two consecutive misses instead of eating the
-			// full window on every such tap.
+			// source) would never converge here — after two consecutive
+			// misses settle on the found element's own rect, and bail if
+			// that cannot be read either.
 			errStreak++
 			if errStreak >= 2 {
-				return prev
+				if byID || prev.ID == "" {
+					return prev
+				}
+				byID, errStreak = true, 0
+				found := *prev
+				resolve = func(flow.Selector) (*core.ElementInfo, error) {
+					x, y, w, h, err := d.client.ElementRect(found.ID)
+					if err != nil {
+						return nil, err
+					}
+					next := found
+					next.Bounds = core.Bounds{X: x, Y: y, Width: w, Height: h}
+					return &next, nil
+				}
+				continue
 			}
 			time.Sleep(60 * time.Millisecond)
 			continue
@@ -582,78 +635,57 @@ func (d *Driver) stabilizeFrame(sel flow.Selector, info *core.ElementInfo) *core
 // to generic predicate to check if text exists, and finally page source with clickable parent lookup.
 func (d *Driver) findElementForTapWithContext(ctx context.Context, sel flow.Selector) (*core.ElementInfo, error) {
 	stateFilter := buildStateFilter(sel)
-	var lastErr error
 
-	for {
-		select {
-		case <-ctx.Done():
-			if lastErr != nil {
-				return nil, fmt.Errorf("%s: %w", ctx.Err(), lastErr)
-			}
-			return nil, fmt.Errorf("element '%s' not found: %w", sel.Describe(), ctx.Err())
-		default:
-			// Adaptive ordering (see findElementWithContext): once the
-			// session has flipped to page-source-first, consult it before
-			// the WDA query strategies — its clickable-parent lookup is the
-			// strategy that ends up matching on RN trees anyway.
-			if d.pageSourceFirst() {
-				if info, err := d.findElementByPageSourceOnce(sel); err == nil {
-					return info, nil
-				} else {
-					lastErr = err
-				}
-			}
-
-			// Step 1: Try interactive element types first (TextField, SecureTextField, Button)
-			if info, err := d.findInteractiveElementByWDA(sel, stateFilter); err == nil {
-				return info, nil
-			}
-
-			// Step 2a: Try exact-match predicate first.
-			// This prevents "Password" from matching "Forgot Password?" etc.
-			exactPredicate := fmt.Sprintf("(label == '%s' OR name == '%s' OR value == '%s')%s",
-				sel.Text, sel.Text, sel.Text, stateFilter)
-			exactElemID, _ := d.client.FindElement("predicate string", exactPredicate)
-
-			// If exact predicate found element, try getElementInfo directly — avoids
-			// a full page source fetch when the element is already identified.
-			if exactElemID != "" {
-				if info, err := d.getElementInfo(exactElemID); err == nil {
-					return info, nil
-				}
-			}
-
-			// Step 2b: Check if text exists via substring WDA predicate
-			predicateBase := fmt.Sprintf("label CONTAINS[c] '%s' OR name CONTAINS[c] '%s' OR value CONTAINS[c] '%s'",
-				sel.Text, sel.Text, sel.Text)
-			predicate := "(" + predicateBase + ")" + stateFilter
-			containsElemID, textExistsErr := d.client.FindElement("predicate string", predicate)
-
-			if textExistsErr != nil {
-				// Text not found via WDA at all - try page source as fallback
-				if info, err := d.findElementByPageSourceOnce(sel); err == nil {
-					return info, nil
-				}
-				// Still not found - keep polling
-				lastErr = textExistsErr
-				continue
-			}
-
-			// Step 3: Text exists but not in an interactive element → page source with parent lookup
+	return d.poll(ctx, 0, func() (*core.ElementInfo, error) {
+		// Adaptive ordering (see findElementWithContext): once the
+		// session has flipped to page-source-first, consult it before
+		// the WDA query strategies — its clickable-parent lookup is the
+		// strategy that ends up matching on RN trees anyway.
+		if d.pageSourceFirst() {
 			if info, err := d.findElementByPageSourceOnce(sel); err == nil {
 				return info, nil
 			}
+		}
 
-			// Step 4: Page source failed (e.g. quiescence error) — use the contains predicate element.
-			if containsElemID != "" {
-				info, err := d.getElementInfo(containsElemID)
-				if err == nil {
-					return info, nil
-				}
-				lastErr = err
+		// Step 1: Try interactive element types first (TextField, SecureTextField, Button)
+		if info, err := d.findInteractiveElementByWDA(sel, stateFilter); err == nil {
+			return info, nil
+		}
+
+		// Step 2a: Try exact-match predicate first.
+		// This prevents "Password" from matching "Forgot Password?" etc.
+		exactPredicate := fmt.Sprintf("(label == '%s' OR name == '%s' OR value == '%s')%s",
+			sel.Text, sel.Text, sel.Text, stateFilter)
+		exactElemID, _ := d.client.FindElement("predicate string", exactPredicate)
+
+		// If exact predicate found element, try getElementInfo directly — avoids
+		// a full page source fetch when the element is already identified.
+		if exactElemID != "" {
+			if info, err := d.getElementInfo(exactElemID); err == nil {
+				return info, nil
 			}
 		}
-	}
+
+		// Step 2b: Check if text exists via substring WDA predicate
+		predicateBase := fmt.Sprintf("label CONTAINS[c] '%s' OR name CONTAINS[c] '%s' OR value CONTAINS[c] '%s'",
+			sel.Text, sel.Text, sel.Text)
+		predicate := "(" + predicateBase + ")" + stateFilter
+		containsElemID, _ := d.client.FindElement("predicate string", predicate)
+
+		// Step 3: page source with parent lookup, whether or not the text was found
+		info, psErr := d.findElementByPageSourceOnce(sel)
+		if psErr == nil {
+			return info, nil
+		}
+
+		// Step 4: Page source failed (e.g. quiescence error) — use the contains predicate element.
+		if containsElemID != "" {
+			if info, err := d.getElementInfo(containsElemID); err == nil {
+				return info, nil
+			}
+		}
+		return nil, psErr
+	})
 }
 
 // findInteractiveElementByWDA tries WDA queries for interactive element types in parallel.
@@ -755,7 +787,7 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*core.ElementInfo, error) {
 		}
 		info, err := d.findElementByWDA(sel)
 		if err != nil {
-			return nil, err
+			return nil, psErr // the page source judges absence, not a WDA miss
 		}
 		if info.MatchNote != "" {
 			// Bounds-override match that the page source does not back up:
@@ -971,13 +1003,21 @@ func (d *Driver) getElementInfo(elemID string) (*core.ElementInfo, error) {
 		if errors.Is(err, flow.ErrNoMatch) {
 			return nil, fmt.Errorf("element left the tree after it matched: %w", err)
 		}
+		// A request that got no answer read nothing, so it finds nothing.
+		if unanswered := (*url.Error)(nil); errors.As(err, &unanswered) {
+			return nil, err
+		}
+	}
+	if rectErr != nil {
+		return nil, fmt.Errorf("could not read the element's bounds: %w", rectErr)
+	}
+	if w <= 0 || h <= 0 {
+		return nil, fmt.Errorf("element has no size (%dx%d): %w", w, h, flow.ErrNoMatch)
 	}
 	if textErr == nil {
 		info.Text = text
 	}
-	if rectErr == nil {
-		info.Bounds = core.Bounds{X: x, Y: y, Width: w, Height: h}
-	}
+	info.Bounds = core.Bounds{X: x, Y: y, Width: w, Height: h}
 	if nameErr == nil {
 		info.Class = elemName
 	}
@@ -987,10 +1027,6 @@ func (d *Driver) getElementInfo(elemID string) (*core.ElementInfo, error) {
 		// XCUITest says off-screen. Check bounds geometrically — if they're
 		// inside the viewport, override XCUITest and accept the element with
 		// a MatchNote so the report records the override.
-		// Not displayed and no bounds to override that is absent; a failed screen-size read is a real error.
-		if rectErr != nil {
-			return nil, fmt.Errorf("element exists but is not visible on screen (no bounds: %v): %w", rectErr, flow.ErrNoMatch)
-		}
 		screenW, screenH, sErr := d.screenSize()
 		if sErr != nil {
 			return nil, fmt.Errorf("element is not displayed and the screen size is unavailable: %w", sErr)
@@ -1104,5 +1140,8 @@ func successResult(msg string, elem *core.ElementInfo) *core.CommandResult {
 }
 
 func errorResult(err error, msg string) *core.CommandResult {
+	if errors.Is(err, core.ErrNoRead) {
+		msg = "No read completed, so this is unknown: " + msg
+	}
 	return core.ErrorResult(err, msg)
 }

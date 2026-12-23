@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -389,11 +390,7 @@ func (se *ScriptEngine) ExecuteAssertCondition(ctx context.Context, step *flow.A
 		visibleStep.TimeoutMs = conditionTimeout(cond, cond.Visible)
 		result := driver.Execute(visibleStep)
 		if !result.Success {
-			return &core.CommandResult{
-				Success: false,
-				Error:   fmt.Errorf("visible condition failed"),
-				Message: "assertCondition: visible element not found",
-			}
+			return result
 		}
 	}
 
@@ -403,11 +400,7 @@ func (se *ScriptEngine) ExecuteAssertCondition(ctx context.Context, step *flow.A
 		notVisibleStep.TimeoutMs = conditionTimeout(cond, cond.NotVisible)
 		result := driver.Execute(notVisibleStep)
 		if !result.Success {
-			return &core.CommandResult{
-				Success: false,
-				Error:   fmt.Errorf("notVisible condition failed"),
-				Message: "assertCondition: element is still visible",
-			}
+			return result
 		}
 	}
 
@@ -446,13 +439,14 @@ func (se *ScriptEngine) conditionRuledOut(cond flow.Condition, driver core.Drive
 	return info != nil && !strings.EqualFold(se.ExpandVariables(cond.Platform), info.Platform)
 }
 
-// CheckCondition evaluates a flow.Condition and returns true if met.
-func (se *ScriptEngine) CheckCondition(ctx context.Context, cond flow.Condition, driver core.Driver) bool {
+// CheckCondition evaluates a flow.Condition and returns true if met. It errs
+// when the driver completed no read, since the condition is then unknown.
+func (se *ScriptEngine) CheckCondition(ctx context.Context, cond flow.Condition, driver core.Driver) (bool, error) {
 	cond = se.expandCondition(cond)
 
 	// Check platform (first — no device call needed)
 	if se.conditionRuledOut(cond, driver) {
-		return false
+		return false, nil
 	}
 
 	// Check visible
@@ -462,7 +456,7 @@ func (se *ScriptEngine) CheckCondition(ctx context.Context, cond flow.Condition,
 		visibleStep.Optional = true
 		result := driver.Execute(visibleStep)
 		if !result.Success {
-			return false
+			return false, unknownCondition(result)
 		}
 	}
 
@@ -473,7 +467,7 @@ func (se *ScriptEngine) CheckCondition(ctx context.Context, cond flow.Condition,
 		notVisibleStep.Optional = true
 		result := driver.Execute(notVisibleStep)
 		if !result.Success {
-			return false
+			return false, unknownCondition(result)
 		}
 	}
 
@@ -481,11 +475,20 @@ func (se *ScriptEngine) CheckCondition(ctx context.Context, cond flow.Condition,
 	if cond.Script != "" {
 		result, err := se.EvalCondition(cond.Script)
 		if err != nil || !result {
-			return false
+			return false, nil
 		}
 	}
 
-	return true
+	return true, nil
+}
+
+// unknownCondition is the failed result's error when it leaves the condition
+// unknown, nil when it says the condition is unmet.
+func unknownCondition(result *core.CommandResult) error {
+	if errors.Is(result.Error, core.ErrNoRead) {
+		return result.Error
+	}
+	return nil
 }
 
 // defaultConditionTimeoutMs is the default budget for evaluating a

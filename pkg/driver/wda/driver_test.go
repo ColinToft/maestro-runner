@@ -4247,52 +4247,6 @@ func TestTapOnOptionalNotFound(t *testing.T) {
 	}
 }
 
-// TestTapOnWithElementIDClickFallback tests tapOn with element ID that fails click
-func TestTapOnWithElementIDClickFallback(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(r.URL.Path, "/element") && strings.Contains(r.URL.Path, "/displayed") {
-			jsonResponse(w, map[string]interface{}{"value": true})
-			return
-		}
-		if strings.Contains(r.URL.Path, "/element") && strings.Contains(r.URL.Path, "/click") {
-			jsonResponse(w, map[string]interface{}{
-				"value": map[string]interface{}{
-					"error": "click failed",
-				},
-			})
-			return
-		}
-		if strings.Contains(r.URL.Path, "/element") && strings.Contains(r.URL.Path, "/rect") {
-			jsonResponse(w, map[string]interface{}{
-				"value": map[string]interface{}{
-					"x": 50, "y": 100, "width": 100, "height": 50,
-				},
-			})
-			return
-		}
-		if strings.Contains(r.URL.Path, "/element") && r.Method == "POST" {
-			jsonResponse(w, map[string]interface{}{
-				"value": map[string]interface{}{"ELEMENT": "elem1"},
-			})
-			return
-		}
-		jsonResponse(w, map[string]interface{}{"status": 0})
-	}))
-	defer server.Close()
-	driver := createTestDriver(server)
-
-	step := &flow.TapOnStep{
-		BaseStep: flow.BaseStep{TimeoutMs: 1000},
-		Selector: flow.Selector{ID: "myButton"},
-	}
-	result := driver.tapOn(step)
-
-	if !result.Success {
-		t.Errorf("Expected success with fallback, got error: %v", result.Error)
-	}
-}
-
 // TestTapOnPointWithPercentageTapFails tests tapOnPointWithCoords when tap fails
 func TestTapOnPointWithPercentageTapFails(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -4920,8 +4874,8 @@ func TestSwipeDown(t *testing.T) {
 	}
 }
 
-// TestTapOnCoordinateFallbackError tests tapOn when both click and tap fail
-func TestTapOnCoordinateFallbackError(t *testing.T) {
+// TestTapOnTouchError tests that tapOn fails when its touch fails
+func TestTapOnTouchError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/source") {
@@ -4929,12 +4883,6 @@ func TestTapOnCoordinateFallbackError(t *testing.T) {
 				"value": `<XCUIElementTypeApplication>
 					<XCUIElementTypeButton name="btn1" label="Button" x="10" y="20" width="100" height="50" enabled="true" visible="true"/>
 				</XCUIElementTypeApplication>`,
-			})
-			return
-		}
-		if strings.Contains(r.URL.Path, "/element") && strings.Contains(r.URL.Path, "/click") {
-			jsonResponse(w, map[string]interface{}{
-				"value": map[string]interface{}{"error": "click failed"},
 			})
 			return
 		}
@@ -4955,7 +4903,7 @@ func TestTapOnCoordinateFallbackError(t *testing.T) {
 	result := driver.tapOn(step)
 
 	if result.Success {
-		t.Error("Expected error when both click and tap fail")
+		t.Error("Expected error when the touch fails")
 	}
 }
 
@@ -6117,7 +6065,8 @@ func mockWDAServerElementVanishing(failing map[string]string) *httptest.Server {
 // An element is gone when ANY attribute read answers that it no longer
 // exists ("no such element" / "stale element reference"), whichever read
 // finishes first; any other read failure says nothing about whether it
-// exists, so it stays found. Holds on both findElementOnce orderings.
+// exists, so it stays found, unless it is the rect: with no bounds there is
+// nothing to judge by, and the page source decides. Holds on both findElementOnce orderings.
 func TestElementGoneWhenAnyReadSaysItLeftTheTree(t *testing.T) {
 	const gone, stale, unknown = "no such element", "stale element reference", "unknown error"
 	cases := []struct {
@@ -6133,7 +6082,8 @@ func TestElementGoneWhenAnyReadSaysItLeftTheTree(t *testing.T) {
 		{"displayed unknown error, others gone", map[string]string{"displayed": unknown, "text": gone}, false},
 		{"all reads succeed", map[string]string{}, true},
 		{"displayed unknown error", map[string]string{"displayed": unknown}, true},
-		{"every read unknown error", map[string]string{"displayed": unknown, "rect": unknown, "text": unknown, "name": unknown}, true},
+		{"every read unknown error", map[string]string{"displayed": unknown, "rect": unknown, "text": unknown, "name": unknown}, false},
+		{"only rect unknown error", map[string]string{"rect": unknown}, false},
 	}
 	for _, pageSourceFirst := range []bool{false, true} {
 		for _, tc := range cases {
@@ -6170,8 +6120,8 @@ func TestElementGoneWhenAnyReadSaysItLeftTheTree(t *testing.T) {
 }
 
 // An element XCUITest reports not displayed is absent unless bounds inside the
-// screen override it: with no bounds it is absent, and an unknown screen size
-// is a real error.
+// screen override it. Bounds that could not be read, displayed or not, and an
+// unknown screen size are real errors.
 func TestUndisplayedElementIsAbsentUnlessItsBoundsAreOnScreen(t *testing.T) {
 	onScreen := map[string]interface{}{"x": 10.0, "y": 100.0, "width": 50.0, "height": 50.0}
 	offScreen := map[string]interface{}{"x": 10.0, "y": 5000.0, "width": 50.0, "height": 50.0}
@@ -6183,11 +6133,11 @@ func TestUndisplayedElementIsAbsentUnlessItsBoundsAreOnScreen(t *testing.T) {
 		want        string // "found", "noMatch" or "error"
 	}{
 		{"displayed", true, onScreen, true, "found"},
-		{"displayed, rect read fails", true, nil, true, "found"},
+		{"displayed, rect read fails", true, nil, true, "error"},
 		{"not displayed, bounds on screen", false, onScreen, true, "found"},
 		{"not displayed, bounds off screen", false, offScreen, true, "noMatch"},
-		{"not displayed, rect read fails", false, nil, true, "noMatch"},
-		{"not displayed, rect read fails, screen unknown", false, nil, false, "noMatch"},
+		{"not displayed, rect read fails", false, nil, true, "error"},
+		{"not displayed, rect read fails, screen unknown", false, nil, false, "error"},
 		{"not displayed, screen size unknown", false, onScreen, false, "error"},
 	}
 	for _, tc := range cases {

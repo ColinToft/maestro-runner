@@ -22,6 +22,7 @@ type Client struct {
 	baseURL    string
 	sessionID  string
 	httpClient *http.Client
+	endBy      time.Time // no request outlives it (zero: only httpClient's timeout holds)
 }
 
 // NewClient creates a new WDA client.
@@ -341,6 +342,9 @@ func (c *Client) WindowSize() (width, height int, err error) {
 		if h, ok := value["height"].(float64); ok {
 			height = int(h)
 		}
+		if width <= 0 || height <= 0 {
+			return 0, 0, fmt.Errorf("invalid window size %dx%d", width, height)
+		}
 		return width, height, nil
 	}
 	return 0, 0, fmt.Errorf("invalid window size response")
@@ -471,12 +475,6 @@ func (c *Client) FindElements(using, value string) ([]string, error) {
 	return elements, nil
 }
 
-// ElementClick clicks an element.
-func (c *Client) ElementClick(elementID string) error {
-	_, err := c.post(c.sessionPath(fmt.Sprintf("/element/%s/click", elementID)), nil)
-	return err
-}
-
 // ElementName returns the element's tag name (e.g., "XCUIElementTypeTextField").
 func (c *Client) ElementName(elementID string) (string, error) {
 	resp, err := c.get(c.sessionPath(fmt.Sprintf("/element/%s/name", elementID)))
@@ -574,12 +572,35 @@ func (c *Client) sessionPath(path string) string {
 	return path
 }
 
+// capped is httpClient with its timeout cut so that no request outlives endBy.
+func (c *Client) capped() *http.Client {
+	if c.endBy.IsZero() {
+		return c.httpClient
+	}
+	h := *c.httpClient
+	left := max(time.Until(c.endBy), time.Nanosecond) // 0 would mean no timeout
+	if h.Timeout == 0 || left < h.Timeout {
+		h.Timeout = left
+	}
+	return &h
+}
+
+// slowReadMs is the duration past which a read of the screen is logged as slow.
+const slowReadMs = 5000
+
+func warnSlowRead(method, path string, ms int64) {
+	if ms > slowReadMs {
+		logger.Warn("WDA %s %s was a slow read (%dms)", method, path, ms)
+	}
+}
+
 func (c *Client) get(path string) (map[string]interface{}, error) {
 	start := time.Now()
 	logger.Debug("WDA GET %s", path)
 
-	resp, err := c.httpClient.Get(c.baseURL + path)
+	resp, err := c.capped().Get(c.baseURL + path)
 	duration := time.Since(start).Milliseconds()
+	warnSlowRead(http.MethodGet, path, duration)
 
 	if err != nil {
 		logger.Error("WDA GET %s failed (%dms): %v", path, duration, err)
@@ -613,8 +634,11 @@ func (c *Client) post(path string, body interface{}) (map[string]interface{}, er
 
 	logger.Debug("WDA POST %s body=%s", path, bodyStr)
 
-	resp, err := c.httpClient.Post(c.baseURL+path, "application/json", reqBody)
+	resp, err := c.capped().Post(c.baseURL+path, "application/json", reqBody)
 	duration := time.Since(start).Milliseconds()
+	if strings.HasSuffix(path, "/element") || strings.HasSuffix(path, "/elements") {
+		warnSlowRead(http.MethodPost, path, duration)
+	}
 
 	if err != nil {
 		logger.Error("WDA POST %s failed (%dms): %v", path, duration, err)

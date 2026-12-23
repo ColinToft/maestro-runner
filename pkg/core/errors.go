@@ -1,8 +1,13 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 )
+
+// ErrNoRead marks a step whose driver never completed a read of the screen: its
+// condition is unknown, neither met nor unmet.
+var ErrNoRead = errors.New("no read of the screen completed")
 
 // ExecutionError represents a structured error with category and details
 type ExecutionError struct {

@@ -38,7 +38,7 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 
 	info, err := d.findElementForTap(step.Selector, step.Optional, step.TimeoutMs)
 	if err != nil {
-		if step.Optional {
+		if step.Optional && errors.Is(err, flow.ErrNoMatch) {
 			return successResult("Optional element not found, skipping tap", nil)
 		}
 		return errorResult(err, fmt.Sprintf("Element not found: %s", selectorDesc(step.Selector)))
@@ -46,13 +46,20 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 	info = d.stabilizeFrame(step.Selector, info)
 
 	// If Point is specified WITH selector, tap at relative position within element bounds
-	if step.Point != "" && info != nil && info.Bounds.Width > 0 {
+	if step.Point != "" {
 		px, py, parseErr := core.ParsePointCoords(step.Point, info.Bounds.Width, info.Bounds.Height)
 		if parseErr != nil {
 			return errorResult(parseErr, "Invalid point coordinates")
 		}
 		x := float64(info.Bounds.X + px)
 		y := float64(info.Bounds.Y + py)
+		w, h, err := d.screenSize()
+		if err != nil {
+			return errorResult(err, "Tap at relative point failed")
+		}
+		if x < 0 || y < 0 || x >= float64(w) || y >= float64(h) {
+			return errorResult(fmt.Errorf("point (%.0f, %.0f) is off the %dx%d screen", x, y, w, h), "Tap at relative point failed")
+		}
 		if err := d.client.Tap(x, y); err != nil {
 			return errorResult(err, "Tap at relative point failed")
 		}
@@ -65,42 +72,57 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 		if durationSec <= 0 {
 			durationSec = 1.0
 		}
-		x := float64(info.Bounds.X + info.Bounds.Width/2)
-		y := float64(info.Bounds.Y + info.Bounds.Height/2)
+		x, y, err := d.touchPoint(info)
+		if err != nil {
+			return errorResult(err, "Press failed")
+		}
 		if err := d.client.LongPress(x, y, durationSec); err != nil {
 			return errorResult(err, fmt.Sprintf("Press for %.2fs failed", durationSec))
 		}
 		return successResult("Pressed element", info)
 	}
 
-	// Determine if element is a text field (needs focus verification)
-	isTextField := strings.Contains(info.Class, "TextField")
+	x, y, err := d.touchPoint(info)
+	if err != nil {
+		return errorResult(err, "Tap failed")
+	}
+	logger.Info("[wda] tapOn %s: touch at (%.1f, %.1f)", selectorLog(step.Selector), x, y)
+	if err := d.client.Tap(x, y); err != nil {
+		return errorResult(err, "Tap failed")
+	}
 
-	// Strategy: ElementClick first (WDA's internal element targeting handles z-order),
-	// then coordinate tap as fallback. For text fields, verify focus after each attempt
-	// because ElementClick can return success without actually focusing the field.
-	tapped := false
-	if info.ID != "" {
-		if err := d.client.ElementClick(info.ID); err == nil {
-			tapped = true
-			if isTextField {
-				time.Sleep(100 * time.Millisecond)
-				if _, err := d.client.GetActiveElement(); err != nil {
-					tapped = false // No focus — retry with coordinate tap
-				}
+	// A text field that has not taken focus gets one more touch.
+	if strings.Contains(info.Class, "TextField") {
+		time.Sleep(100 * time.Millisecond)
+		if _, err := d.client.GetActiveElement(); err != nil {
+			logger.Info("[wda] tapOn %s: no focus (%v), touching again", selectorLog(step.Selector), err)
+			if err := d.client.Tap(x, y); err != nil {
+				return errorResult(err, "Tap failed")
 			}
 		}
 	}
 
-	if !tapped {
-		x := float64(info.Bounds.X + info.Bounds.Width/2)
-		y := float64(info.Bounds.Y + info.Bounds.Height/2)
-		if err := d.client.Tap(x, y); err != nil {
-			return errorResult(err, "Tap failed")
-		}
-	}
-
 	return successResult("Tapped element", info)
+}
+
+// touchPoint is where a finger touches info: the centre of its on-screen part.
+//
+// Every element tap goes by coordinate, never through WDA's /element/:id/click:
+// when XCTest judges the element not hittable that click sends no touch, and
+// WDA only logs the failure and answers 200 (2026-12-23). A touch at a point
+// skips that check, so a view covering the element takes it, as it would a
+// finger's.
+func (d *Driver) touchPoint(info *core.ElementInfo) (x, y float64, err error) {
+	w, h, err := d.screenSize()
+	if err != nil {
+		return 0, 0, err
+	}
+	x, y, ok := info.Bounds.VisibleCenter(w, h)
+	if !ok {
+		return 0, 0, fmt.Errorf("element has no on-screen area to touch (bounds (%d,%d %dx%d), screen %dx%d)",
+			info.Bounds.X, info.Bounds.Y, info.Bounds.Width, info.Bounds.Height, w, h)
+	}
+	return x, y, nil
 }
 
 // tapOnPointWithCoords handles point-based tap with either percentage ("85%, 50%") or absolute ("123, 456") coordinates.
@@ -129,8 +151,10 @@ func (d *Driver) doubleTapOn(step *flow.DoubleTapOnStep) *core.CommandResult {
 	}
 	info = d.stabilizeFrame(step.Selector, info)
 
-	x := float64(info.Bounds.X + info.Bounds.Width/2)
-	y := float64(info.Bounds.Y + info.Bounds.Height/2)
+	x, y, err := d.touchPoint(info)
+	if err != nil {
+		return errorResult(err, "Double tap failed")
+	}
 
 	if err := d.client.DoubleTap(x, y); err != nil {
 		return errorResult(err, "Double tap failed")
@@ -146,8 +170,10 @@ func (d *Driver) longPressOn(step *flow.LongPressOnStep) *core.CommandResult {
 	}
 	info = d.stabilizeFrame(step.Selector, info)
 
-	x := float64(info.Bounds.X + info.Bounds.Width/2)
-	y := float64(info.Bounds.Y + info.Bounds.Height/2)
+	x, y, err := d.touchPoint(info)
+	if err != nil {
+		return errorResult(err, "Long press failed")
+	}
 
 	duration := float64(step.DurationMs) / 1000.0
 	if duration <= 0 {
@@ -223,27 +249,42 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 		timeoutMs = 5000
 	}
 
-	deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
-	pollInterval := 500 * time.Millisecond
+	ctx, cancel := context.WithTimeout(d.parentContext(), time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
 
-	for {
+	return d.waitGone(ctx, 500*time.Millisecond, func() error {
 		// Full-tree existence check: a row scrolled below the fold still
 		// counts as present, so the flow no longer needs to scroll it into
 		// view before asserting absence.
 		exists, err := d.existsInFullTree(step.Selector)
 		if err == nil && !exists {
-			return successResult("Element is not visible", nil)
+			return flow.ErrNoMatch
 		}
+		return err
+	}, "Element is not visible", fmt.Sprintf("Element should not be visible: %s", selectorDesc(step.Selector)))
+}
 
-		if time.Now().After(deadline) {
-			if err != nil {
-				return errorResult(err, fmt.Sprintf("Could not read the page source: %s", selectorDesc(step.Selector)))
-			}
-			return errorResult(fmt.Errorf("element is visible"), fmt.Sprintf("Element should not be visible: %s", selectorDesc(step.Selector)))
+// errStillVisible is the answer of a completed read that found the element a
+// wait wants gone.
+var errStillVisible = errors.New("element is visible")
+
+// waitGone polls find until it matches nothing (flow.ErrNoMatch).
+func (d *Driver) waitGone(ctx context.Context, pause time.Duration, find func() error, gone, still string) *core.CommandResult {
+	_, err := d.poll(ctx, pause, func() (*core.ElementInfo, error) {
+		err := find()
+		switch {
+		case err == nil:
+			return nil, errStillVisible
+		case errors.Is(err, flow.ErrNoMatch):
+			return nil, nil
+		default:
+			return nil, err
 		}
-
-		time.Sleep(pollInterval)
+	})
+	if err != nil {
+		return errorResult(err, still)
 	}
+	return successResult(gone, nil)
 }
 
 // Input commands
@@ -274,8 +315,10 @@ func (d *Driver) inputText(step *flow.InputTextStep) *core.CommandResult {
 			return successResult(fmt.Sprintf("Entered text: %s%s", text, unicodeWarning), info)
 		}
 		// Fallback: tap to focus first
-		x := float64(info.Bounds.X + info.Bounds.Width/2)
-		y := float64(info.Bounds.Y + info.Bounds.Height/2)
+		x, y, err := d.touchPoint(info)
+		if err != nil {
+			return errorResult(err, "Failed to tap element before input")
+		}
 		if err := d.client.Tap(x, y); err != nil {
 			return errorResult(err, "Failed to tap element before input")
 		}
@@ -521,17 +564,23 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 	if step.CenterElement {
 		required = 0
 	}
-	find := func(budgetMs int) *core.ElementInfo {
+	// find returns no element when a completed read shows it is not there yet,
+	// and an error when no read completed.
+	find := func(budgetMs int) (*core.ElementInfo, error) {
 		info, err := d.findElement(step.Element, true, budgetMs)
+		if errors.Is(err, core.ErrNoRead) {
+			return nil, err
+		}
 		if err != nil || info == nil {
-			return nil
+			return nil, nil
 		}
 		visible := visiblePercentage(info.Bounds, width, height)
 		if visible == 0 || visible < required {
-			return nil
+			return nil, nil
 		}
-		return info
+		return info, nil
 	}
+	notFound := fmt.Sprintf("Element not found: %s", selectorDesc(step.Element))
 
 	for i := 0; i < maxScrolls && time.Now().Before(deadline); i++ {
 		// 2s in-loop find budget. On deep hierarchies (e.g. React Native)
@@ -540,7 +589,9 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 		// testIDs — needs a few hundred ms more; a 1s budget killed it
 		// mid-parse on every iteration, so the loop scrolled straight past
 		// targets that were on screen.
-		if info := find(2000); info != nil {
+		if info, err := find(2000); err != nil {
+			return errorResult(err, notFound)
+		} else if info != nil {
 			return d.placeScrolledElement(step, direction, settle, info)
 		}
 
@@ -558,11 +609,13 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 	// (WDA query + page-source parse) can exceed the loop's budget even with
 	// the element on screen — don't fail without one unhurried look at the
 	// settled UI.
-	if info := find(3000); info != nil {
+	if info, err := find(3000); err != nil {
+		return errorResult(err, notFound)
+	} else if info != nil {
 		return d.placeScrolledElement(step, direction, settle, info)
 	}
 
-	return errorResult(fmt.Errorf("element not found after scrolling"), fmt.Sprintf("Element not found: %s", selectorDesc(step.Element)))
+	return errorResult(fmt.Errorf("element not found after scrolling"), notFound)
 }
 
 // placeScrolledElement finishes a scrollUntilVisible whose element is on
@@ -657,9 +710,9 @@ func (d *Driver) centerElement(sel flow.Selector, direction string, settle time.
 		}
 		time.Sleep(settle)
 		next, err := d.findElement(sel, true, 2000)
-		if err != nil || next == nil {
+		if err != nil {
 			trail = append(trail, fmt.Sprintf("offset %.0f, drag %.0f at gain %.2f, element lost", offset, travel, gain))
-			return nil, fail("element lost after a centering drag: %v", err)
+			return nil, fail("element lost after a centering drag: %w", err)
 		}
 		next = d.stabilizeFrame(sel, next)
 		moved := axisCenter(info.Bounds) - axisCenter(next.Bounds)
@@ -769,39 +822,39 @@ func (d *Driver) swipe(step *flow.SwipeStep) *core.CommandResult {
 				return errorResult(err, fmt.Sprintf("Element not found for swipe: %s", step.Selector.Describe()))
 			}
 			info = d.stabilizeFrame(*step.Selector, info)
-			if info != nil && info.Bounds.Width > 0 {
-				cx := float64(info.Bounds.X) + float64(info.Bounds.Width)/2
-				cy := float64(info.Bounds.Y) + float64(info.Bounds.Height)/2
-				travelX := float64(width) * 0.8
-				travelY := float64(height) * 0.7
-				clamp := func(v, lo, hi float64) float64 {
-					if v < lo {
-						return lo
-					}
-					if v > hi {
-						return hi
-					}
-					return v
-				}
-				fromX, fromY = cx, cy
-				toX, toY = cx, cy
-				switch strings.ToLower(step.Direction) {
-				case "up":
-					toY = clamp(cy-travelY, float64(height)*0.05, float64(height)*0.95)
-				case "down":
-					toY = clamp(cy+travelY, float64(height)*0.05, float64(height)*0.95)
-				case "left":
-					toX = clamp(cx-travelX, float64(width)*0.05, float64(width)*0.95)
-				case "right":
-					toX = clamp(cx+travelX, float64(width)*0.05, float64(width)*0.95)
-				default:
-					return errorResult(fmt.Errorf("invalid direction: %s", step.Direction), "Invalid swipe direction")
-				}
-				if err := d.performGestureSwipe(step, fromX, fromY, toX, toY); err != nil {
-					return errorResult(err, "Swipe failed")
-				}
-				return successResult("Swipe completed", nil)
+			cx, cy, err := d.touchPoint(info)
+			if err != nil {
+				return errorResult(err, fmt.Sprintf("Element not on screen for swipe: %s", step.Selector.Describe()))
 			}
+			travelX := float64(width) * 0.8
+			travelY := float64(height) * 0.7
+			clamp := func(v, lo, hi float64) float64 {
+				if v < lo {
+					return lo
+				}
+				if v > hi {
+					return hi
+				}
+				return v
+			}
+			fromX, fromY = cx, cy
+			toX, toY = cx, cy
+			switch strings.ToLower(step.Direction) {
+			case "up":
+				toY = clamp(cy-travelY, float64(height)*0.05, float64(height)*0.95)
+			case "down":
+				toY = clamp(cy+travelY, float64(height)*0.05, float64(height)*0.95)
+			case "left":
+				toX = clamp(cx-travelX, float64(width)*0.05, float64(width)*0.95)
+			case "right":
+				toX = clamp(cx+travelX, float64(width)*0.05, float64(width)*0.95)
+			default:
+				return errorResult(fmt.Errorf("invalid direction: %s", step.Direction), "Invalid swipe direction")
+			}
+			if err := d.performGestureSwipe(step, fromX, fromY, toX, toY); err != nil {
+				return errorResult(err, "Swipe failed")
+			}
+			return successResult("Swipe completed", nil)
 		}
 
 		// Swipe coordinates match Maestro iOS behavior:
@@ -867,11 +920,11 @@ func (d *Driver) stableCenter(sel flow.Selector, timeoutMs int) (float64, float6
 		return 0, 0, fmt.Errorf("element not found for swipe: %s: %w", sel.Describe(), err)
 	}
 	info = d.stabilizeFrame(sel, info)
-	if info == nil || info.Bounds.Width <= 0 || info.Bounds.Height <= 0 {
-		return 0, 0, fmt.Errorf("element for swipe has no frame: %s", sel.Describe())
+	x, y, err := d.touchPoint(info)
+	if err != nil {
+		return 0, 0, fmt.Errorf("element for swipe: %s: %w", sel.Describe(), err)
 	}
-	return float64(info.Bounds.X) + float64(info.Bounds.Width)/2,
-		float64(info.Bounds.Y) + float64(info.Bounds.Height)/2, nil
+	return x, y, nil
 }
 
 // Navigation commands
@@ -1476,6 +1529,11 @@ func (d *Driver) setOrientation(step *flow.SetOrientationStep) *core.CommandResu
 	if err := d.client.SetOrientation(orientation); err != nil {
 		return errorResult(err, "Set orientation failed")
 	}
+	width, height, err := d.client.WindowSize()
+	if err != nil {
+		return errorResult(err, "Could not read the screen size after the rotation")
+	}
+	d.info.ScreenWidth, d.info.ScreenHeight = width, height
 
 	return successResult(fmt.Sprintf("Set orientation to %s", step.Orientation), nil)
 }
@@ -1601,52 +1659,19 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 	ctx, cancel := context.WithTimeout(d.parentContext(), timeout)
 	defer cancel()
 
-	// Determine selector for error messages
-	var selector *flow.Selector
-	waitingForVisible := step.Visible != nil
-	if waitingForVisible {
-		selector = step.Visible
-	} else {
-		selector = step.NotVisible
+	if step.Visible == nil {
+		return d.waitGone(ctx, 0, func() error {
+			_, err := d.findElementOnce(*step.NotVisible)
+			return err
+		}, "Element became not visible", fmt.Sprintf("Element '%s' still visible after %v", step.NotVisible.Describe(), timeout))
 	}
 
-	var readErr error
-	for {
-		select {
-		case <-ctx.Done():
-			// Clean, clear error message with timeout value
-			if waitingForVisible {
-				return errorResult(
-					context.DeadlineExceeded,
-					fmt.Sprintf("Element '%s' not visible within %v", selector.Describe(), timeout),
-				)
-			}
-			if readErr != nil {
-				return errorResult(readErr, fmt.Sprintf("Could not read whether '%s' is gone: %v", selector.Describe(), readErr))
-			}
-			return errorResult(
-				context.DeadlineExceeded,
-				fmt.Sprintf("Element '%s' still visible after %v", selector.Describe(), timeout),
-			)
-		default:
-			if waitingForVisible {
-				// Single attempt - context controls overall timeout
-				info, err := d.findElementOnce(*step.Visible)
-				if err == nil && info != nil {
-					return successResult("Element became visible", info)
-				}
-			} else {
-				// Single attempt for not visible check
-				// Only a find that matched nothing is absence; any other error keeps polling.
-				_, err := d.findElementOnce(*step.NotVisible)
-				if errors.Is(err, flow.ErrNoMatch) {
-					return successResult("Element became not visible", nil)
-				}
-				readErr = err
-			}
-			// HTTP round-trip (~100ms) is natural rate limit, no sleep needed
-		}
+	// HTTP round-trip (~100ms) is natural rate limit, no pause needed
+	info, err := d.poll(ctx, 0, func() (*core.ElementInfo, error) { return d.findElementOnce(*step.Visible) })
+	if err != nil {
+		return errorResult(err, fmt.Sprintf("Element '%s' not visible within %v", step.Visible.Describe(), timeout))
 	}
+	return successResult("Element became visible", info)
 }
 
 func (d *Driver) waitForAnimationToEnd(step *flow.WaitForAnimationToEndStep) *core.CommandResult {
@@ -1772,7 +1797,7 @@ func (d *Driver) findAirplaneModeSwitch() (elemID string, x, y, w, h int, err er
 // tapAirplaneModeToggle taps the actual toggle widget on the right side of the
 // Airplane Mode row. The FindElement matches the full-width row (x=16, w=343),
 // but the physical toggle is a child at the far right (~x=282, w=63).
-// ElementClick hits the row center (the label text) which doesn't flip the switch.
+// The row's center is the label text, which doesn't flip the switch.
 func (d *Driver) tapAirplaneModeToggle(x, y, w, h int) error {
 	// Tap the right portion of the row where the toggle widget lives
 	tapX := float64(x+w) - 30.0

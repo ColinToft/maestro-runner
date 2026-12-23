@@ -751,7 +751,11 @@ func (fr *FlowRunner) executeRepeat(step *flow.RepeatStep) *core.CommandResult {
 
 		// Check while condition
 		if hasWhile {
-			if !fr.script.CheckCondition(fr.ctx, step.While, fr.driver) {
+			met, err := fr.script.CheckCondition(fr.ctx, step.While, fr.driver)
+			if err != nil {
+				return core.ErrorResult(err, fmt.Sprintf("Could not tell whether the while condition holds: %v", err))
+			}
+			if !met {
 				break // Condition no longer met
 			}
 		}
@@ -837,7 +841,11 @@ func (fr *FlowRunner) executeRunFlow(step *flow.RunFlowStep) *core.CommandResult
 	// Check when condition. When false, prefer the else branch over skipping
 	// if one was provided.
 	if step.When != nil {
-		if !fr.script.CheckCondition(fr.ctx, *step.When, fr.driver) {
+		met, err := fr.script.CheckCondition(fr.ctx, *step.When, fr.driver)
+		if err != nil {
+			return core.ErrorResult(err, fmt.Sprintf("Could not tell whether the when condition holds: %v", err))
+		}
+		if !met {
 			if step.ElseFile != "" || len(step.ElseSteps) > 0 {
 				return fr.executeRunFlowElse(step)
 			}

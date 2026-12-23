@@ -2,6 +2,8 @@ package executor
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -753,19 +755,19 @@ func TestScriptEngine_CheckCondition(t *testing.T) {
 
 	// Script condition
 	cond := flow.Condition{Script: "flag == 'true'"}
-	if !se.CheckCondition(context.Background(), cond, driver) {
+	if met, err := se.CheckCondition(context.Background(), cond, driver); err != nil || !met {
 		t.Error("CheckCondition() with true script should return true")
 	}
 
 	// Visible condition
 	cond = flow.Condition{Visible: &flow.Selector{Text: "Test"}}
-	if !se.CheckCondition(context.Background(), cond, driver) {
+	if met, err := se.CheckCondition(context.Background(), cond, driver); err != nil || !met {
 		t.Error("CheckCondition() with visible success should return true")
 	}
 
 	// Failed script condition
 	cond = flow.Condition{Script: "false"}
-	if se.CheckCondition(context.Background(), cond, driver) {
+	if met, err := se.CheckCondition(context.Background(), cond, driver); err != nil || met {
 		t.Error("CheckCondition() with false script should return false")
 	}
 }
@@ -1869,7 +1871,7 @@ func TestScriptEngine_CheckCondition_NotVisible_Success(t *testing.T) {
 	}
 
 	cond := flow.Condition{NotVisible: &flow.Selector{Text: "Loading"}}
-	if !se.CheckCondition(context.Background(), cond, driver) {
+	if met, err := se.CheckCondition(context.Background(), cond, driver); err != nil || !met {
 		t.Error("CheckCondition() with notVisible success should return true")
 	}
 }
@@ -1885,7 +1887,7 @@ func TestScriptEngine_CheckCondition_NotVisible_Failure(t *testing.T) {
 	}
 
 	cond := flow.Condition{NotVisible: &flow.Selector{Text: "Loading"}}
-	if se.CheckCondition(context.Background(), cond, driver) {
+	if met, err := se.CheckCondition(context.Background(), cond, driver); err != nil || met {
 		t.Error("CheckCondition() with notVisible failure should return false")
 	}
 }
@@ -1901,7 +1903,7 @@ func TestScriptEngine_CheckCondition_Visible_Failure(t *testing.T) {
 	}
 
 	cond := flow.Condition{Visible: &flow.Selector{Text: "Missing"}}
-	if se.CheckCondition(context.Background(), cond, driver) {
+	if met, err := se.CheckCondition(context.Background(), cond, driver); err != nil || met {
 		t.Error("CheckCondition() with visible failure should return false")
 	}
 }
@@ -1914,7 +1916,7 @@ func TestScriptEngine_CheckCondition_ScriptError(t *testing.T) {
 
 	// Script that causes an evaluation error
 	cond := flow.Condition{Script: "undefined_var.property"}
-	if se.CheckCondition(context.Background(), cond, driver) {
+	if met, err := se.CheckCondition(context.Background(), cond, driver); err != nil || met {
 		t.Error("CheckCondition() with script error should return false")
 	}
 }
@@ -1927,7 +1929,7 @@ func TestScriptEngine_CheckCondition_EmptyCondition(t *testing.T) {
 
 	// Empty condition with no fields set should return true
 	cond := flow.Condition{}
-	if !se.CheckCondition(context.Background(), cond, driver) {
+	if met, err := se.CheckCondition(context.Background(), cond, driver); err != nil || !met {
 		t.Error("CheckCondition() with empty condition should return true")
 	}
 }
@@ -1950,7 +1952,7 @@ func TestScriptEngine_CheckCondition_AllConditionsMet(t *testing.T) {
 		NotVisible: &flow.Selector{Text: "Absent"},
 		Script:     "flag == 'true'",
 	}
-	if !se.CheckCondition(context.Background(), cond, driver) {
+	if met, err := se.CheckCondition(context.Background(), cond, driver); err != nil || !met {
 		t.Error("CheckCondition() with all conditions met should return true")
 	}
 }
@@ -1970,7 +1972,7 @@ func TestScriptEngine_CheckCondition_PlatformMatch(t *testing.T) {
 	}
 
 	cond := flow.Condition{Platform: "Android"}
-	if !se.CheckCondition(context.Background(), cond, driver) {
+	if met, err := se.CheckCondition(context.Background(), cond, driver); err != nil || !met {
 		t.Error("CheckCondition() should return true when platform matches (case-insensitive)")
 	}
 }
@@ -1986,7 +1988,7 @@ func TestScriptEngine_CheckCondition_PlatformMismatch(t *testing.T) {
 	}
 
 	cond := flow.Condition{Platform: "Android"}
-	if se.CheckCondition(context.Background(), cond, driver) {
+	if met, err := se.CheckCondition(context.Background(), cond, driver); err != nil || met {
 		t.Error("CheckCondition() should return false when platform doesn't match")
 	}
 }
@@ -2003,7 +2005,7 @@ func TestScriptEngine_CheckCondition_PlatformNilInfo(t *testing.T) {
 
 	// When PlatformInfo is nil, platform check is skipped (condition passes)
 	cond := flow.Condition{Platform: "Android"}
-	if !se.CheckCondition(context.Background(), cond, driver) {
+	if met, err := se.CheckCondition(context.Background(), cond, driver); err != nil || !met {
 		t.Error("CheckCondition() should return true when PlatformInfo is nil")
 	}
 }
@@ -2028,7 +2030,7 @@ func TestScriptEngine_CheckCondition_PlatformWithVisible(t *testing.T) {
 		Platform: "Android",
 		Visible:  &flow.Selector{Text: "Login"},
 	}
-	if se.CheckCondition(context.Background(), cond, driver) {
+	if met, err := se.CheckCondition(context.Background(), cond, driver); err != nil || met {
 		t.Error("CheckCondition() should return false when platform doesn't match")
 	}
 	if executed {
@@ -2081,9 +2083,6 @@ func TestScriptEngine_ExecuteAssertCondition_NotVisible_Failure(t *testing.T) {
 	result := se.ExecuteAssertCondition(context.Background(), step, driver)
 	if result.Success {
 		t.Error("ExecuteAssertCondition() with notVisible failure should fail")
-	}
-	if result.Message != "assertCondition: element is still visible" {
-		t.Errorf("Message = %q, want %q", result.Message, "assertCondition: element is still visible")
 	}
 }
 
@@ -2337,6 +2336,50 @@ func TestEvalConditionReadsTheJSStringOfTheValue(t *testing.T) {
 		}
 		if got != want {
 			t.Errorf("EvalCondition(%q) = %v, want %v", script, got, want)
+		}
+	}
+}
+
+// TestAnUnreadConditionFailsItsStep pins that a condition the driver could not
+// read is an error, never a false that skips the block.
+func TestAnUnreadConditionFailsItsStep(t *testing.T) {
+	unread := core.ErrorResult(fmt.Errorf("timed out: %w", core.ErrNoRead), "No read completed")
+	inner := &flow.BackStep{BaseStep: flow.BaseStep{StepType: flow.StepBack}}
+	sel := &flow.Selector{ID: "x"}
+	for _, cond := range []flow.Condition{{Visible: sel}, {NotVisible: sel}} {
+		for name, step := range map[string]flow.Step{
+			"when":            &flow.RunFlowStep{When: &cond, Steps: []flow.Step{inner}},
+			"when with else":  &flow.RunFlowStep{When: &cond, Steps: []flow.Step{inner}, ElseSteps: []flow.Step{inner}},
+			"while":           &flow.RepeatStep{While: cond, Steps: []flow.Step{inner}},
+			"assertCondition": &flow.AssertConditionStep{Condition: cond},
+		} {
+			for _, result := range []*core.CommandResult{unread, core.ErrorResult(errors.New("element is not as wanted"), "Unmet")} {
+				ran := 0
+				driver := &mockDriver{executeFunc: func(s flow.Step) *core.CommandResult {
+					if _, ok := s.(*flow.BackStep); ok {
+						ran++
+						return core.SuccessResult("", nil)
+					}
+					return result
+				}}
+				fr := &FlowRunner{ctx: context.Background(), driver: driver, script: NewScriptEngine()}
+				got := fr.executeNestedStep(step)
+				fr.script.Close()
+
+				isUnread := result == unread
+				if wantSuccess := !isUnread && name != "assertCondition"; got.Success != wantSuccess {
+					t.Errorf("%s, unread %v: Success = %v (%s)", name, isUnread, got.Success, got.Message)
+				}
+				if errors.Is(got.Error, core.ErrNoRead) != isUnread {
+					t.Errorf("%s, unread %v: Error = %v", name, isUnread, got.Error)
+				}
+				if name == "assertCondition" && got.Message != result.Message {
+					t.Errorf("assertCondition: Message = %q, want the driver's %q", got.Message, result.Message)
+				}
+				if isUnread && ran > 0 {
+					t.Errorf("%s: ran a branch on an unread condition", name)
+				}
+			}
 		}
 	}
 }
