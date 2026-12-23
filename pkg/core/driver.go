@@ -146,6 +146,17 @@ func (b Bounds) VisiblePercentage(screenWidth, screenHeight int) float64 {
 	return float64(visibleX*visibleY) / float64(totalArea)
 }
 
+// VisibleCenter returns the center of the part of the bounds that is on the
+// screen; ok is false when no part is.
+func (b Bounds) VisibleCenter(screenWidth, screenHeight int) (x, y float64, ok bool) {
+	left, right := max(b.X, 0), min(b.X+b.Width, screenWidth)
+	top, bottom := max(b.Y, 0), min(b.Y+b.Height, screenHeight)
+	if left >= right || top >= bottom {
+		return 0, 0, false
+	}
+	return float64(left+right) / 2, float64(top+bottom) / 2, true
+}
+
 // CenterInside checks if the center of inner bounds is inside outer bounds.
 func (b Bounds) CenterInside(outer Bounds) bool {
 	cx, cy := b.Center()

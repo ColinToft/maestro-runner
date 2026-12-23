@@ -4247,52 +4247,6 @@ func TestTapOnOptionalNotFound(t *testing.T) {
 	}
 }
 
-// TestTapOnWithElementIDClickFallback tests tapOn with element ID that fails click
-func TestTapOnWithElementIDClickFallback(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(r.URL.Path, "/element") && strings.Contains(r.URL.Path, "/displayed") {
-			jsonResponse(w, map[string]interface{}{"value": true})
-			return
-		}
-		if strings.Contains(r.URL.Path, "/element") && strings.Contains(r.URL.Path, "/click") {
-			jsonResponse(w, map[string]interface{}{
-				"value": map[string]interface{}{
-					"error": "click failed",
-				},
-			})
-			return
-		}
-		if strings.Contains(r.URL.Path, "/element") && strings.Contains(r.URL.Path, "/rect") {
-			jsonResponse(w, map[string]interface{}{
-				"value": map[string]interface{}{
-					"x": 50, "y": 100, "width": 100, "height": 50,
-				},
-			})
-			return
-		}
-		if strings.Contains(r.URL.Path, "/element") && r.Method == "POST" {
-			jsonResponse(w, map[string]interface{}{
-				"value": map[string]interface{}{"ELEMENT": "elem1"},
-			})
-			return
-		}
-		jsonResponse(w, map[string]interface{}{"status": 0})
-	}))
-	defer server.Close()
-	driver := createTestDriver(server)
-
-	step := &flow.TapOnStep{
-		BaseStep: flow.BaseStep{TimeoutMs: 1000},
-		Selector: flow.Selector{ID: "myButton"},
-	}
-	result := driver.tapOn(step)
-
-	if !result.Success {
-		t.Errorf("Expected success with fallback, got error: %v", result.Error)
-	}
-}
-
 // TestTapOnPointWithPercentageTapFails tests tapOnPointWithCoords when tap fails
 func TestTapOnPointWithPercentageTapFails(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -4920,8 +4874,8 @@ func TestSwipeDown(t *testing.T) {
 	}
 }
 
-// TestTapOnCoordinateFallbackError tests tapOn when both click and tap fail
-func TestTapOnCoordinateFallbackError(t *testing.T) {
+// TestTapOnTouchError tests that tapOn fails when its touch fails
+func TestTapOnTouchError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/source") {
@@ -4929,12 +4883,6 @@ func TestTapOnCoordinateFallbackError(t *testing.T) {
 				"value": `<XCUIElementTypeApplication>
 					<XCUIElementTypeButton name="btn1" label="Button" x="10" y="20" width="100" height="50" enabled="true" visible="true"/>
 				</XCUIElementTypeApplication>`,
-			})
-			return
-		}
-		if strings.Contains(r.URL.Path, "/element") && strings.Contains(r.URL.Path, "/click") {
-			jsonResponse(w, map[string]interface{}{
-				"value": map[string]interface{}{"error": "click failed"},
 			})
 			return
 		}
@@ -4955,7 +4903,7 @@ func TestTapOnCoordinateFallbackError(t *testing.T) {
 	result := driver.tapOn(step)
 
 	if result.Success {
-		t.Error("Expected error when both click and tap fail")
+		t.Error("Expected error when the touch fails")
 	}
 }
 

@@ -546,6 +546,7 @@ func (d *Driver) stabilizeFrame(sel flow.Selector, info *core.ElementInfo) *core
 		return info
 	}
 	resolve := d.findElementByPageSourceOnce
+	byID := false
 	deadline := time.Now().Add(2500 * time.Millisecond)
 	prev := info
 	errStreak := 0
@@ -553,12 +554,26 @@ func (d *Driver) stabilizeFrame(sel flow.Selector, info *core.ElementInfo) *core
 		next, err := resolve(sel)
 		if err != nil {
 			// A selector resolvable only via WDA predicate queries (not page
-			// source) would never converge here — bail to the original
-			// resolution after two consecutive misses instead of eating the
-			// full window on every such tap.
+			// source) would never converge here — after two consecutive
+			// misses settle on the found element's own rect, and bail if
+			// that cannot be read either.
 			errStreak++
 			if errStreak >= 2 {
-				return prev
+				if byID || prev.ID == "" {
+					return prev
+				}
+				byID, errStreak = true, 0
+				found := *prev
+				resolve = func(flow.Selector) (*core.ElementInfo, error) {
+					x, y, w, h, err := d.client.ElementRect(found.ID)
+					if err != nil {
+						return nil, err
+					}
+					next := found
+					next.Bounds = core.Bounds{X: x, Y: y, Width: w, Height: h}
+					return &next, nil
+				}
+				continue
 			}
 			time.Sleep(60 * time.Millisecond)
 			continue

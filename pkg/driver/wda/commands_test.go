@@ -4135,7 +4135,7 @@ func airplaneModeHandler(t *testing.T, switchValue string, tapped *bool) http.Ha
 			jsonResponse(w, map[string]interface{}{"value": switchValue})
 			return
 		}
-		// Coordinate tap (used instead of ElementClick to hit the actual toggle)
+		// Coordinate tap on the actual toggle
 		if strings.Contains(path, "/wda/tap") {
 			if tapped != nil {
 				*tapped = true

@@ -65,42 +65,57 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 		if durationSec <= 0 {
 			durationSec = 1.0
 		}
-		x := float64(info.Bounds.X + info.Bounds.Width/2)
-		y := float64(info.Bounds.Y + info.Bounds.Height/2)
+		x, y, err := d.touchPoint(info)
+		if err != nil {
+			return errorResult(err, "Press failed")
+		}
 		if err := d.client.LongPress(x, y, durationSec); err != nil {
 			return errorResult(err, fmt.Sprintf("Press for %.2fs failed", durationSec))
 		}
 		return successResult("Pressed element", info)
 	}
 
-	// Determine if element is a text field (needs focus verification)
-	isTextField := strings.Contains(info.Class, "TextField")
+	x, y, err := d.touchPoint(info)
+	if err != nil {
+		return errorResult(err, "Tap failed")
+	}
+	logger.Info("[wda] tapOn %s: touch at (%.1f, %.1f)", selectorLog(step.Selector), x, y)
+	if err := d.client.Tap(x, y); err != nil {
+		return errorResult(err, "Tap failed")
+	}
 
-	// Strategy: ElementClick first (WDA's internal element targeting handles z-order),
-	// then coordinate tap as fallback. For text fields, verify focus after each attempt
-	// because ElementClick can return success without actually focusing the field.
-	tapped := false
-	if info.ID != "" {
-		if err := d.client.ElementClick(info.ID); err == nil {
-			tapped = true
-			if isTextField {
-				time.Sleep(100 * time.Millisecond)
-				if _, err := d.client.GetActiveElement(); err != nil {
-					tapped = false // No focus — retry with coordinate tap
-				}
+	// A text field that has not taken focus gets one more touch.
+	if strings.Contains(info.Class, "TextField") {
+		time.Sleep(100 * time.Millisecond)
+		if _, err := d.client.GetActiveElement(); err != nil {
+			logger.Info("[wda] tapOn %s: no focus (%v), touching again", selectorLog(step.Selector), err)
+			if err := d.client.Tap(x, y); err != nil {
+				return errorResult(err, "Tap failed")
 			}
 		}
 	}
 
-	if !tapped {
-		x := float64(info.Bounds.X + info.Bounds.Width/2)
-		y := float64(info.Bounds.Y + info.Bounds.Height/2)
-		if err := d.client.Tap(x, y); err != nil {
-			return errorResult(err, "Tap failed")
-		}
-	}
-
 	return successResult("Tapped element", info)
+}
+
+// touchPoint is where a finger touches info: the centre of its on-screen part.
+//
+// Every element tap goes by coordinate, never through WDA's /element/:id/click:
+// when XCTest judges the element not hittable that click sends no touch, and
+// WDA only logs the failure and answers 200 (2026-12-23). A touch at a point
+// skips that check, so a view covering the element takes it, as it would a
+// finger's.
+func (d *Driver) touchPoint(info *core.ElementInfo) (x, y float64, err error) {
+	w, h, err := d.screenSize()
+	if err != nil {
+		return 0, 0, err
+	}
+	x, y, ok := info.Bounds.VisibleCenter(w, h)
+	if !ok {
+		return 0, 0, fmt.Errorf("element has no on-screen area to touch (bounds (%d,%d %dx%d), screen %dx%d)",
+			info.Bounds.X, info.Bounds.Y, info.Bounds.Width, info.Bounds.Height, w, h)
+	}
+	return x, y, nil
 }
 
 // tapOnPointWithCoords handles point-based tap with either percentage ("85%, 50%") or absolute ("123, 456") coordinates.
@@ -129,8 +144,10 @@ func (d *Driver) doubleTapOn(step *flow.DoubleTapOnStep) *core.CommandResult {
 	}
 	info = d.stabilizeFrame(step.Selector, info)
 
-	x := float64(info.Bounds.X + info.Bounds.Width/2)
-	y := float64(info.Bounds.Y + info.Bounds.Height/2)
+	x, y, err := d.touchPoint(info)
+	if err != nil {
+		return errorResult(err, "Double tap failed")
+	}
 
 	if err := d.client.DoubleTap(x, y); err != nil {
 		return errorResult(err, "Double tap failed")
@@ -146,8 +163,10 @@ func (d *Driver) longPressOn(step *flow.LongPressOnStep) *core.CommandResult {
 	}
 	info = d.stabilizeFrame(step.Selector, info)
 
-	x := float64(info.Bounds.X + info.Bounds.Width/2)
-	y := float64(info.Bounds.Y + info.Bounds.Height/2)
+	x, y, err := d.touchPoint(info)
+	if err != nil {
+		return errorResult(err, "Long press failed")
+	}
 
 	duration := float64(step.DurationMs) / 1000.0
 	if duration <= 0 {
@@ -274,8 +293,10 @@ func (d *Driver) inputText(step *flow.InputTextStep) *core.CommandResult {
 			return successResult(fmt.Sprintf("Entered text: %s%s", text, unicodeWarning), info)
 		}
 		// Fallback: tap to focus first
-		x := float64(info.Bounds.X + info.Bounds.Width/2)
-		y := float64(info.Bounds.Y + info.Bounds.Height/2)
+		x, y, err := d.touchPoint(info)
+		if err != nil {
+			return errorResult(err, "Failed to tap element before input")
+		}
 		if err := d.client.Tap(x, y); err != nil {
 			return errorResult(err, "Failed to tap element before input")
 		}
@@ -1772,7 +1793,7 @@ func (d *Driver) findAirplaneModeSwitch() (elemID string, x, y, w, h int, err er
 // tapAirplaneModeToggle taps the actual toggle widget on the right side of the
 // Airplane Mode row. The FindElement matches the full-width row (x=16, w=343),
 // but the physical toggle is a child at the far right (~x=282, w=63).
-// ElementClick hits the row center (the label text) which doesn't flip the switch.
+// The row's center is the label text, which doesn't flip the switch.
 func (d *Driver) tapAirplaneModeToggle(x, y, w, h int) error {
 	// Tap the right portion of the row where the toggle widget lives
 	tapX := float64(x+w) - 30.0

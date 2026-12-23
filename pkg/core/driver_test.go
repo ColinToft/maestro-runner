@@ -287,6 +287,35 @@ func TestBounds_VisiblePercentage(t *testing.T) {
 	}
 }
 
+func TestBounds_VisibleCenter(t *testing.T) {
+	tests := []struct {
+		name   string
+		bounds Bounds
+		x, y   float64
+		ok     bool
+	}{
+		{"fully on-screen", Bounds{X: 100, Y: 100, Width: 201, Height: 40}, 200.5, 120, true},
+		{"cut by the left", Bounds{X: -80, Y: 100, Width: 100, Height: 40}, 10, 120, true},
+		{"cut by the top", Bounds{X: 100, Y: -30, Width: 100, Height: 40}, 150, 5, true},
+		{"cut by the right", Bounds{X: 1070, Y: 100, Width: 100, Height: 40}, 1075, 120, true},
+		{"one point above the bottom", Bounds{X: 100, Y: 1919, Width: 100, Height: 40}, 150, 1919.5, true},
+		{"larger than the screen", Bounds{X: -10, Y: -10, Width: 1100, Height: 1940}, 540, 960, true},
+		{"touching the right edge from outside", Bounds{X: 1080, Y: 100, Width: 100, Height: 40}, 0, 0, false},
+		{"touching the bottom edge from outside", Bounds{X: 100, Y: 1920, Width: 100, Height: 40}, 0, 0, false},
+		{"touching the top left from outside", Bounds{X: -100, Y: -40, Width: 100, Height: 40}, 0, 0, false},
+		{"zero width", Bounds{X: 100, Y: 100, Height: 40}, 0, 0, false},
+		{"zero height", Bounds{X: 100, Y: 100, Width: 40}, 0, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x, y, ok := tt.bounds.VisibleCenter(1080, 1920)
+			if x != tt.x || y != tt.y || ok != tt.ok {
+				t.Errorf("got (%v, %v, %v), want (%v, %v, %v)", x, y, ok, tt.x, tt.y, tt.ok)
+			}
+		})
+	}
+}
+
 func TestBounds_CenterInside(t *testing.T) {
 	outer := Bounds{X: 0, Y: 0, Width: 100, Height: 100}
 

@@ -972,28 +972,6 @@ func TestFindElements(t *testing.T) {
 	}
 }
 
-// TestElementClick tests element clicking
-func TestElementClick(t *testing.T) {
-	server := mockWDAServer(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.URL.Path, "/element/elem123/click") {
-			t.Errorf("Expected /element/elem123/click, got %s", r.URL.Path)
-		}
-		jsonResponse(w, map[string]interface{}{"status": 0})
-	})
-	defer server.Close()
-
-	client := &Client{
-		baseURL:    server.URL,
-		httpClient: http.DefaultClient,
-		sessionID:  "test-session",
-	}
-
-	err := client.ElementClick("elem123")
-	if err != nil {
-		t.Fatalf("ElementClick failed: %v", err)
-	}
-}
-
 // TestElementText tests element text retrieval
 func TestElementText(t *testing.T) {
 	server := mockWDAServer(func(w http.ResponseWriter, r *http.Request) {

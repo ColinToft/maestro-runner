@@ -471,12 +471,6 @@ func (c *Client) FindElements(using, value string) ([]string, error) {
 	return elements, nil
 }
 
-// ElementClick clicks an element.
-func (c *Client) ElementClick(elementID string) error {
-	_, err := c.post(c.sessionPath(fmt.Sprintf("/element/%s/click", elementID)), nil)
-	return err
-}
-
 // ElementName returns the element's tag name (e.g., "XCUIElementTypeTextField").
 func (c *Client) ElementName(elementID string) (string, error) {
 	resp, err := c.get(c.sessionPath(fmt.Sprintf("/element/%s/name", elementID)))
