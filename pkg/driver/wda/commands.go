@@ -242,27 +242,42 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 		timeoutMs = 5000
 	}
 
-	deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
-	pollInterval := 500 * time.Millisecond
+	ctx, cancel := context.WithTimeout(d.parentContext(), time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
 
-	for {
+	return d.waitGone(ctx, 500*time.Millisecond, func() error {
 		// Full-tree existence check: a row scrolled below the fold still
 		// counts as present, so the flow no longer needs to scroll it into
 		// view before asserting absence.
 		exists, err := d.existsInFullTree(step.Selector)
 		if err == nil && !exists {
-			return successResult("Element is not visible", nil)
+			return flow.ErrNoMatch
 		}
+		return err
+	}, "Element is not visible", fmt.Sprintf("Element should not be visible: %s", selectorDesc(step.Selector)))
+}
 
-		if time.Now().After(deadline) {
-			if err != nil {
-				return errorResult(err, fmt.Sprintf("Could not read the page source: %s", selectorDesc(step.Selector)))
-			}
-			return errorResult(fmt.Errorf("element is visible"), fmt.Sprintf("Element should not be visible: %s", selectorDesc(step.Selector)))
+// errStillVisible is the answer of a completed read that found the element a
+// wait wants gone.
+var errStillVisible = errors.New("element is visible")
+
+// waitGone polls find until it matches nothing (flow.ErrNoMatch).
+func (d *Driver) waitGone(ctx context.Context, pause time.Duration, find func() error, gone, still string) *core.CommandResult {
+	_, err := d.poll(ctx, pause, func() (*core.ElementInfo, error) {
+		err := find()
+		switch {
+		case err == nil:
+			return nil, errStillVisible
+		case errors.Is(err, flow.ErrNoMatch):
+			return nil, nil
+		default:
+			return nil, err
 		}
-
-		time.Sleep(pollInterval)
+	})
+	if err != nil {
+		return errorResult(err, still)
 	}
+	return successResult(gone, nil)
 }
 
 // Input commands
@@ -542,17 +557,23 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 	if step.CenterElement {
 		required = 0
 	}
-	find := func(budgetMs int) *core.ElementInfo {
+	// find returns no element when a completed read shows it is not there yet,
+	// and an error when no read completed.
+	find := func(budgetMs int) (*core.ElementInfo, error) {
 		info, err := d.findElement(step.Element, true, budgetMs)
+		if errors.Is(err, errNoRead) {
+			return nil, err
+		}
 		if err != nil || info == nil {
-			return nil
+			return nil, nil
 		}
 		visible := visiblePercentage(info.Bounds, width, height)
 		if visible == 0 || visible < required {
-			return nil
+			return nil, nil
 		}
-		return info
+		return info, nil
 	}
+	notFound := fmt.Sprintf("Element not found: %s", selectorDesc(step.Element))
 
 	for i := 0; i < maxScrolls && time.Now().Before(deadline); i++ {
 		// 2s in-loop find budget. On deep hierarchies (e.g. React Native)
@@ -561,7 +582,9 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 		// testIDs — needs a few hundred ms more; a 1s budget killed it
 		// mid-parse on every iteration, so the loop scrolled straight past
 		// targets that were on screen.
-		if info := find(2000); info != nil {
+		if info, err := find(2000); err != nil {
+			return errorResult(err, notFound)
+		} else if info != nil {
 			return d.placeScrolledElement(step, direction, settle, info)
 		}
 
@@ -579,11 +602,13 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 	// (WDA query + page-source parse) can exceed the loop's budget even with
 	// the element on screen — don't fail without one unhurried look at the
 	// settled UI.
-	if info := find(3000); info != nil {
+	if info, err := find(3000); err != nil {
+		return errorResult(err, notFound)
+	} else if info != nil {
 		return d.placeScrolledElement(step, direction, settle, info)
 	}
 
-	return errorResult(fmt.Errorf("element not found after scrolling"), fmt.Sprintf("Element not found: %s", selectorDesc(step.Element)))
+	return errorResult(fmt.Errorf("element not found after scrolling"), notFound)
 }
 
 // placeScrolledElement finishes a scrollUntilVisible whose element is on
@@ -1622,52 +1647,19 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 	ctx, cancel := context.WithTimeout(d.parentContext(), timeout)
 	defer cancel()
 
-	// Determine selector for error messages
-	var selector *flow.Selector
-	waitingForVisible := step.Visible != nil
-	if waitingForVisible {
-		selector = step.Visible
-	} else {
-		selector = step.NotVisible
+	if step.Visible == nil {
+		return d.waitGone(ctx, 0, func() error {
+			_, err := d.findElementOnce(*step.NotVisible)
+			return err
+		}, "Element became not visible", fmt.Sprintf("Element '%s' still visible after %v", step.NotVisible.Describe(), timeout))
 	}
 
-	var readErr error
-	for {
-		select {
-		case <-ctx.Done():
-			// Clean, clear error message with timeout value
-			if waitingForVisible {
-				return errorResult(
-					context.DeadlineExceeded,
-					fmt.Sprintf("Element '%s' not visible within %v", selector.Describe(), timeout),
-				)
-			}
-			if readErr != nil {
-				return errorResult(readErr, fmt.Sprintf("Could not read whether '%s' is gone: %v", selector.Describe(), readErr))
-			}
-			return errorResult(
-				context.DeadlineExceeded,
-				fmt.Sprintf("Element '%s' still visible after %v", selector.Describe(), timeout),
-			)
-		default:
-			if waitingForVisible {
-				// Single attempt - context controls overall timeout
-				info, err := d.findElementOnce(*step.Visible)
-				if err == nil && info != nil {
-					return successResult("Element became visible", info)
-				}
-			} else {
-				// Single attempt for not visible check
-				// Only a find that matched nothing is absence; any other error keeps polling.
-				_, err := d.findElementOnce(*step.NotVisible)
-				if errors.Is(err, flow.ErrNoMatch) {
-					return successResult("Element became not visible", nil)
-				}
-				readErr = err
-			}
-			// HTTP round-trip (~100ms) is natural rate limit, no sleep needed
-		}
+	// HTTP round-trip (~100ms) is natural rate limit, no pause needed
+	info, err := d.poll(ctx, 0, func() (*core.ElementInfo, error) { return d.findElementOnce(*step.Visible) })
+	if err != nil {
+		return errorResult(err, fmt.Sprintf("Element '%s' not visible within %v", step.Visible.Describe(), timeout))
 	}
+	return successResult("Element became visible", info)
 }
 
 func (d *Driver) waitForAnimationToEnd(step *flow.WaitForAnimationToEndStep) *core.CommandResult {
