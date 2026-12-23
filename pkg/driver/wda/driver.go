@@ -504,15 +504,12 @@ func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector) 
 // complete: time for the read in flight and for the one after it.
 var lateReadCap = 120 * time.Second
 
-// errNoRead marks a wait that ended with no completed read to judge by.
-var errNoRead = errors.New("no read of the screen completed")
-
 // poll calls read until it returns an element, or ctx's deadline passes. It is
 // the one place a wait gives up, and it holds the rule: a wait fails as unmet
 // only on a completed read: one that matched nothing (flow.ErrNoMatch) or found
 // what waitGone wants gone (errStillVisible). A read in flight at the deadline is judged by its answer;
 // if it failed, one more is made. Every request ends by lateReadCap past the
-// deadline, and a wait still without a completed read then fails with errNoRead.
+// deadline, and a wait still without a completed read then fails with core.ErrNoRead.
 func (d *Driver) poll(ctx context.Context, pause time.Duration, read func() (*core.ElementInfo, error)) (*core.ElementInfo, error) {
 	deadline, ok := ctx.Deadline()
 	if !ok {
@@ -521,24 +518,27 @@ func (d *Driver) poll(ctx context.Context, pause time.Duration, read func() (*co
 	d.client.endBy = deadline.Add(lateReadCap)
 	defer func() { d.client.endBy = time.Time{} }()
 
+	unmet := func(err error) bool { return errors.Is(err, flow.ErrNoMatch) || errors.Is(err, errStillVisible) }
+
+	var err error // of the last read
 	for {
-		if err := d.parentContext().Err(); err != nil {
-			return nil, err
-		}
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return nil, ctx.Err()
+		if ended := d.parentContext().Err(); ended != nil {
+			if unmet(err) {
+				return nil, fmt.Errorf("%w: %w", ended, err)
+			}
+			return nil, fmt.Errorf("%w: %w", core.ErrNoRead, ended)
 		}
 		last := !time.Now().Before(deadline)
-		info, err := read()
-		if err == nil {
+		var info *core.ElementInfo
+		if info, err = read(); err == nil {
 			return info, nil
 		}
 		if !time.Now().Before(deadline) {
-			if errors.Is(err, flow.ErrNoMatch) || errors.Is(err, errStillVisible) {
+			if unmet(err) {
 				return nil, fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
 			}
 			if last {
-				return nil, fmt.Errorf("%w: %w", errNoRead, err)
+				return nil, fmt.Errorf("%w: %w", core.ErrNoRead, err)
 			}
 			logger.Warn("[wda] the read in flight at the deadline failed (%v), reading once more", err)
 		}
@@ -787,10 +787,7 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*core.ElementInfo, error) {
 		}
 		info, err := d.findElementByWDA(sel)
 		if err != nil {
-			if !errors.Is(psErr, flow.ErrNoMatch) {
-				return nil, psErr // the page source did not answer, so a WDA miss is not absence
-			}
-			return nil, err
+			return nil, psErr // the page source judges absence, not a WDA miss
 		}
 		if info.MatchNote != "" {
 			// Bounds-override match that the page source does not back up:
@@ -1011,12 +1008,16 @@ func (d *Driver) getElementInfo(elemID string) (*core.ElementInfo, error) {
 			return nil, err
 		}
 	}
+	if rectErr != nil {
+		return nil, fmt.Errorf("could not read the element's bounds: %w", rectErr)
+	}
+	if w <= 0 || h <= 0 {
+		return nil, fmt.Errorf("element has no size (%dx%d): %w", w, h, flow.ErrNoMatch)
+	}
 	if textErr == nil {
 		info.Text = text
 	}
-	if rectErr == nil {
-		info.Bounds = core.Bounds{X: x, Y: y, Width: w, Height: h}
-	}
+	info.Bounds = core.Bounds{X: x, Y: y, Width: w, Height: h}
 	if nameErr == nil {
 		info.Class = elemName
 	}
@@ -1026,10 +1027,6 @@ func (d *Driver) getElementInfo(elemID string) (*core.ElementInfo, error) {
 		// XCUITest says off-screen. Check bounds geometrically — if they're
 		// inside the viewport, override XCUITest and accept the element with
 		// a MatchNote so the report records the override.
-		// Not displayed and no bounds to override that is absent; a failed screen-size read is a real error.
-		if rectErr != nil {
-			return nil, fmt.Errorf("element exists but is not visible on screen (no bounds: %v): %w", rectErr, flow.ErrNoMatch)
-		}
 		screenW, screenH, sErr := d.screenSize()
 		if sErr != nil {
 			return nil, fmt.Errorf("element is not displayed and the screen size is unavailable: %w", sErr)
@@ -1143,7 +1140,7 @@ func successResult(msg string, elem *core.ElementInfo) *core.CommandResult {
 }
 
 func errorResult(err error, msg string) *core.CommandResult {
-	if errors.Is(err, errNoRead) {
+	if errors.Is(err, core.ErrNoRead) {
 		msg = "No read completed, so this is unknown: " + msg
 	}
 	return core.ErrorResult(err, msg)

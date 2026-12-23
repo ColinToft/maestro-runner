@@ -38,7 +38,7 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 
 	info, err := d.findElementForTap(step.Selector, step.Optional, step.TimeoutMs)
 	if err != nil {
-		if step.Optional {
+		if step.Optional && errors.Is(err, flow.ErrNoMatch) {
 			return successResult("Optional element not found, skipping tap", nil)
 		}
 		return errorResult(err, fmt.Sprintf("Element not found: %s", selectorDesc(step.Selector)))
@@ -46,13 +46,20 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 	info = d.stabilizeFrame(step.Selector, info)
 
 	// If Point is specified WITH selector, tap at relative position within element bounds
-	if step.Point != "" && info != nil && info.Bounds.Width > 0 {
+	if step.Point != "" {
 		px, py, parseErr := core.ParsePointCoords(step.Point, info.Bounds.Width, info.Bounds.Height)
 		if parseErr != nil {
 			return errorResult(parseErr, "Invalid point coordinates")
 		}
 		x := float64(info.Bounds.X + px)
 		y := float64(info.Bounds.Y + py)
+		w, h, err := d.screenSize()
+		if err != nil {
+			return errorResult(err, "Tap at relative point failed")
+		}
+		if x < 0 || y < 0 || x >= float64(w) || y >= float64(h) {
+			return errorResult(fmt.Errorf("point (%.0f, %.0f) is off the %dx%d screen", x, y, w, h), "Tap at relative point failed")
+		}
 		if err := d.client.Tap(x, y); err != nil {
 			return errorResult(err, "Tap at relative point failed")
 		}
@@ -561,7 +568,7 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 	// and an error when no read completed.
 	find := func(budgetMs int) (*core.ElementInfo, error) {
 		info, err := d.findElement(step.Element, true, budgetMs)
-		if errors.Is(err, errNoRead) {
+		if errors.Is(err, core.ErrNoRead) {
 			return nil, err
 		}
 		if err != nil || info == nil {
@@ -703,9 +710,9 @@ func (d *Driver) centerElement(sel flow.Selector, direction string, settle time.
 		}
 		time.Sleep(settle)
 		next, err := d.findElement(sel, true, 2000)
-		if err != nil || next == nil {
+		if err != nil {
 			trail = append(trail, fmt.Sprintf("offset %.0f, drag %.0f at gain %.2f, element lost", offset, travel, gain))
-			return nil, fail("element lost after a centering drag: %v", err)
+			return nil, fail("element lost after a centering drag: %w", err)
 		}
 		next = d.stabilizeFrame(sel, next)
 		moved := axisCenter(info.Bounds) - axisCenter(next.Bounds)
@@ -815,39 +822,39 @@ func (d *Driver) swipe(step *flow.SwipeStep) *core.CommandResult {
 				return errorResult(err, fmt.Sprintf("Element not found for swipe: %s", step.Selector.Describe()))
 			}
 			info = d.stabilizeFrame(*step.Selector, info)
-			if info != nil && info.Bounds.Width > 0 {
-				cx := float64(info.Bounds.X) + float64(info.Bounds.Width)/2
-				cy := float64(info.Bounds.Y) + float64(info.Bounds.Height)/2
-				travelX := float64(width) * 0.8
-				travelY := float64(height) * 0.7
-				clamp := func(v, lo, hi float64) float64 {
-					if v < lo {
-						return lo
-					}
-					if v > hi {
-						return hi
-					}
-					return v
-				}
-				fromX, fromY = cx, cy
-				toX, toY = cx, cy
-				switch strings.ToLower(step.Direction) {
-				case "up":
-					toY = clamp(cy-travelY, float64(height)*0.05, float64(height)*0.95)
-				case "down":
-					toY = clamp(cy+travelY, float64(height)*0.05, float64(height)*0.95)
-				case "left":
-					toX = clamp(cx-travelX, float64(width)*0.05, float64(width)*0.95)
-				case "right":
-					toX = clamp(cx+travelX, float64(width)*0.05, float64(width)*0.95)
-				default:
-					return errorResult(fmt.Errorf("invalid direction: %s", step.Direction), "Invalid swipe direction")
-				}
-				if err := d.performGestureSwipe(step, fromX, fromY, toX, toY); err != nil {
-					return errorResult(err, "Swipe failed")
-				}
-				return successResult("Swipe completed", nil)
+			cx, cy, err := d.touchPoint(info)
+			if err != nil {
+				return errorResult(err, fmt.Sprintf("Element not on screen for swipe: %s", step.Selector.Describe()))
 			}
+			travelX := float64(width) * 0.8
+			travelY := float64(height) * 0.7
+			clamp := func(v, lo, hi float64) float64 {
+				if v < lo {
+					return lo
+				}
+				if v > hi {
+					return hi
+				}
+				return v
+			}
+			fromX, fromY = cx, cy
+			toX, toY = cx, cy
+			switch strings.ToLower(step.Direction) {
+			case "up":
+				toY = clamp(cy-travelY, float64(height)*0.05, float64(height)*0.95)
+			case "down":
+				toY = clamp(cy+travelY, float64(height)*0.05, float64(height)*0.95)
+			case "left":
+				toX = clamp(cx-travelX, float64(width)*0.05, float64(width)*0.95)
+			case "right":
+				toX = clamp(cx+travelX, float64(width)*0.05, float64(width)*0.95)
+			default:
+				return errorResult(fmt.Errorf("invalid direction: %s", step.Direction), "Invalid swipe direction")
+			}
+			if err := d.performGestureSwipe(step, fromX, fromY, toX, toY); err != nil {
+				return errorResult(err, "Swipe failed")
+			}
+			return successResult("Swipe completed", nil)
 		}
 
 		// Swipe coordinates match Maestro iOS behavior:
@@ -913,11 +920,11 @@ func (d *Driver) stableCenter(sel flow.Selector, timeoutMs int) (float64, float6
 		return 0, 0, fmt.Errorf("element not found for swipe: %s: %w", sel.Describe(), err)
 	}
 	info = d.stabilizeFrame(sel, info)
-	if info == nil || info.Bounds.Width <= 0 || info.Bounds.Height <= 0 {
-		return 0, 0, fmt.Errorf("element for swipe has no frame: %s", sel.Describe())
+	x, y, err := d.touchPoint(info)
+	if err != nil {
+		return 0, 0, fmt.Errorf("element for swipe: %s: %w", sel.Describe(), err)
 	}
-	return float64(info.Bounds.X) + float64(info.Bounds.Width)/2,
-		float64(info.Bounds.Y) + float64(info.Bounds.Height)/2, nil
+	return x, y, nil
 }
 
 // Navigation commands
@@ -1522,6 +1529,11 @@ func (d *Driver) setOrientation(step *flow.SetOrientationStep) *core.CommandResu
 	if err := d.client.SetOrientation(orientation); err != nil {
 		return errorResult(err, "Set orientation failed")
 	}
+	width, height, err := d.client.WindowSize()
+	if err != nil {
+		return errorResult(err, "Could not read the screen size after the rotation")
+	}
+	d.info.ScreenWidth, d.info.ScreenHeight = width, height
 
 	return successResult(fmt.Sprintf("Set orientation to %s", step.Orientation), nil)
 }

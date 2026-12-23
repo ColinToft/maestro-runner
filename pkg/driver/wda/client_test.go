@@ -594,22 +594,23 @@ func TestWindowSize(t *testing.T) {
 	}
 }
 
-// TestWindowSizeInvalidResponse tests window size with invalid response
+// TestWindowSizeInvalidResponse tests that a response without a real size is an error
 func TestWindowSizeInvalidResponse(t *testing.T) {
-	server := mockWDAServer(func(w http.ResponseWriter, r *http.Request) {
-		jsonResponse(w, map[string]interface{}{"value": "invalid"})
-	})
-	defer server.Close()
-
-	client := &Client{
-		baseURL:    server.URL,
-		httpClient: http.DefaultClient,
-		sessionID:  "test-session",
-	}
-
-	_, _, err := client.WindowSize()
-	if err == nil {
-		t.Error("Expected error for invalid window size response")
+	for _, value := range []interface{}{
+		"invalid",
+		map[string]interface{}{},
+		map[string]interface{}{"width": 0, "height": 0},
+		map[string]interface{}{"width": 390},
+		map[string]interface{}{"height": 844},
+	} {
+		server := mockWDAServer(func(w http.ResponseWriter, r *http.Request) {
+			jsonResponse(w, map[string]interface{}{"value": value})
+		})
+		client := &Client{baseURL: server.URL, httpClient: http.DefaultClient, sessionID: "test-session"}
+		if w, h, err := client.WindowSize(); err == nil {
+			t.Errorf("WindowSize for %v = %d, %d; want an error", value, w, h)
+		}
+		server.Close()
 	}
 }
 

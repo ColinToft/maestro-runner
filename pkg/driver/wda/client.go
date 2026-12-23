@@ -342,6 +342,9 @@ func (c *Client) WindowSize() (width, height int, err error) {
 		if h, ok := value["height"].(float64); ok {
 			height = int(h)
 		}
+		if width <= 0 || height <= 0 {
+			return 0, 0, fmt.Errorf("invalid window size %dx%d", width, height)
+		}
 		return width, height, nil
 	}
 	return 0, 0, fmt.Errorf("invalid window size response")

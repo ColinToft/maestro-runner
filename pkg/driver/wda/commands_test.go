@@ -778,6 +778,10 @@ func TestSetOrientationMapsPortraitToUppercase(t *testing.T) {
 	var sentOrientation string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/window/size") {
+			jsonResponse(w, map[string]interface{}{"value": map[string]interface{}{"width": 390, "height": 844}})
+			return
+		}
 		if strings.Contains(r.URL.Path, "/orientation") && r.Method == "POST" {
 			body, _ := io.ReadAll(r.Body)
 			var payload map[string]interface{}
@@ -809,6 +813,10 @@ func TestSetOrientationMapsLandscapeToUppercase(t *testing.T) {
 	var sentOrientation string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/window/size") {
+			jsonResponse(w, map[string]interface{}{"value": map[string]interface{}{"width": 390, "height": 844}})
+			return
+		}
 		if strings.Contains(r.URL.Path, "/orientation") && r.Method == "POST" {
 			body, _ := io.ReadAll(r.Body)
 			var payload map[string]interface{}
@@ -841,6 +849,10 @@ func TestSetOrientationPassthroughUppercase(t *testing.T) {
 	var sentOrientation string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/window/size") {
+			jsonResponse(w, map[string]interface{}{"value": map[string]interface{}{"width": 390, "height": 844}})
+			return
+		}
 		if strings.Contains(r.URL.Path, "/orientation") && r.Method == "POST" {
 			body, _ := io.ReadAll(r.Body)
 			var payload map[string]interface{}

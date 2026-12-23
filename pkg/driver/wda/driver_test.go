@@ -6065,7 +6065,8 @@ func mockWDAServerElementVanishing(failing map[string]string) *httptest.Server {
 // An element is gone when ANY attribute read answers that it no longer
 // exists ("no such element" / "stale element reference"), whichever read
 // finishes first; any other read failure says nothing about whether it
-// exists, so it stays found. Holds on both findElementOnce orderings.
+// exists, so it stays found, unless it is the rect: with no bounds there is
+// nothing to judge by, and the page source decides. Holds on both findElementOnce orderings.
 func TestElementGoneWhenAnyReadSaysItLeftTheTree(t *testing.T) {
 	const gone, stale, unknown = "no such element", "stale element reference", "unknown error"
 	cases := []struct {
@@ -6081,7 +6082,8 @@ func TestElementGoneWhenAnyReadSaysItLeftTheTree(t *testing.T) {
 		{"displayed unknown error, others gone", map[string]string{"displayed": unknown, "text": gone}, false},
 		{"all reads succeed", map[string]string{}, true},
 		{"displayed unknown error", map[string]string{"displayed": unknown}, true},
-		{"every read unknown error", map[string]string{"displayed": unknown, "rect": unknown, "text": unknown, "name": unknown}, true},
+		{"every read unknown error", map[string]string{"displayed": unknown, "rect": unknown, "text": unknown, "name": unknown}, false},
+		{"only rect unknown error", map[string]string{"rect": unknown}, false},
 	}
 	for _, pageSourceFirst := range []bool{false, true} {
 		for _, tc := range cases {
@@ -6118,8 +6120,8 @@ func TestElementGoneWhenAnyReadSaysItLeftTheTree(t *testing.T) {
 }
 
 // An element XCUITest reports not displayed is absent unless bounds inside the
-// screen override it: with no bounds it is absent, and an unknown screen size
-// is a real error.
+// screen override it. Bounds that could not be read, displayed or not, and an
+// unknown screen size are real errors.
 func TestUndisplayedElementIsAbsentUnlessItsBoundsAreOnScreen(t *testing.T) {
 	onScreen := map[string]interface{}{"x": 10.0, "y": 100.0, "width": 50.0, "height": 50.0}
 	offScreen := map[string]interface{}{"x": 10.0, "y": 5000.0, "width": 50.0, "height": 50.0}
@@ -6131,11 +6133,11 @@ func TestUndisplayedElementIsAbsentUnlessItsBoundsAreOnScreen(t *testing.T) {
 		want        string // "found", "noMatch" or "error"
 	}{
 		{"displayed", true, onScreen, true, "found"},
-		{"displayed, rect read fails", true, nil, true, "found"},
+		{"displayed, rect read fails", true, nil, true, "error"},
 		{"not displayed, bounds on screen", false, onScreen, true, "found"},
 		{"not displayed, bounds off screen", false, offScreen, true, "noMatch"},
-		{"not displayed, rect read fails", false, nil, true, "noMatch"},
-		{"not displayed, rect read fails, screen unknown", false, nil, false, "noMatch"},
+		{"not displayed, rect read fails", false, nil, true, "error"},
+		{"not displayed, rect read fails, screen unknown", false, nil, false, "error"},
 		{"not displayed, screen size unknown", false, onScreen, false, "error"},
 	}
 	for _, tc := range cases {

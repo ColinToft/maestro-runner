@@ -145,9 +145,10 @@ func CreateIOSDriver(cfg *RunConfig) (core.Driver, func(), error) {
 	}
 
 	// 8. Get screen size
-	var screenW, screenH int
-	if w, h, err := client.WindowSize(); err == nil {
-		screenW, screenH = w, h
+	screenW, screenH, err := client.WindowSize()
+	if err != nil {
+		runner.Cleanup()
+		return nil, nil, fmt.Errorf("read screen size: %w", err)
 	}
 
 	platformInfo := &core.PlatformInfo{

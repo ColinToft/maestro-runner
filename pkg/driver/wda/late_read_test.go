@@ -1,6 +1,7 @@
 package wda
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -10,15 +11,18 @@ import (
 	"time"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
+	"github.com/devicelab-dev/maestro-runner/pkg/executor"
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
 )
 
-// stuckServer is a WDA whose first page source takes stuck to answer. Like WDA
+// stuckServer is a WDA one of whose page sources takes stuck to answer. Like WDA
 // it serves one request at a time, so what follows waits behind that read, even
 // once the client has given up on it. Its element queries never match.
 type stuckServer struct {
 	present bool
 	stuck   time.Duration
+	stuckAt int    // which page source is stuck; 0 is the first
+	refusal string // the element queries' W3C error; empty is "no such element"
 
 	mu      sync.Mutex
 	sources int
@@ -34,7 +38,7 @@ func (s *stuckServer) driver(t *testing.T, requestTimeout time.Duration) *Driver
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/source"):
 			s.sources++
-			if s.sources == 1 {
+			if s.sources == max(s.stuckAt, 1) {
 				select {
 				case <-time.After(s.stuck):
 				case <-done:
@@ -46,8 +50,12 @@ func (s *stuckServer) driver(t *testing.T, requestTimeout time.Duration) *Driver
 			}
 			jsonResponse(w, map[string]interface{}{"value": `<XCUIElementTypeApplication name="App" enabled="true" x="0" y="0" width="390" height="844">` + target + `</XCUIElementTypeApplication>`})
 		case strings.HasSuffix(r.URL.Path, "/element"):
+			code := s.refusal
+			if code == "" {
+				code = "no such element"
+			}
 			w.WriteHeader(http.StatusNotFound)
-			jsonResponse(w, map[string]interface{}{"value": map[string]interface{}{"error": "no such element", "message": "none"}})
+			jsonResponse(w, map[string]interface{}{"value": map[string]interface{}{"error": code, "message": code}})
 		default:
 			if strings.Contains(strings.ToLower(r.URL.Path), "drag") {
 				s.drags++
@@ -66,9 +74,7 @@ func (s *stuckServer) driver(t *testing.T, requestTimeout time.Duration) *Driver
 // in flight outlasts both the step's timeout and the request's, the next read
 // decides, and a wait with no completed read fails at the cap and says so.
 func TestWaitFailsOnlyOnACompletedRead(t *testing.T) {
-	old := lateReadCap
-	lateReadCap = 700 * time.Millisecond
-	defer func() { lateReadCap = old }()
+	capLateReads(t, 700*time.Millisecond)
 
 	base := flow.BaseStep{TimeoutMs: 200}
 	sel := flow.Selector{ID: "target"}
@@ -119,7 +125,7 @@ func TestWaitFailsOnlyOnACompletedRead(t *testing.T) {
 				if want := !never && read.present != wait.gone; result.Success != want {
 					t.Errorf("Success = %v, want %v (%s: %v)", result.Success, want, result.Message, result.Error)
 				}
-				if got := errors.Is(result.Error, errNoRead) && strings.Contains(result.Message, "No read completed"); got != never {
+				if got := errors.Is(result.Error, core.ErrNoRead) && strings.Contains(result.Message, "No read completed"); got != never {
 					t.Errorf("says no read completed = %v, want %v (%s: %v)", got, never, result.Message, result.Error)
 				}
 				if limit := wait.budget + lateReadCap + 500*time.Millisecond; never && took > limit {
@@ -133,6 +139,125 @@ func TestWaitFailsOnlyOnACompletedRead(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// capLateReads shortens lateReadCap for a test.
+func capLateReads(t *testing.T, to time.Duration) {
+	old := lateReadCap
+	lateReadCap = to
+	t.Cleanup(func() { lateReadCap = old })
+}
+
+// TestAConditionTakesALateReadsAnswer covers when: and while:, whose budget is
+// short: a slow read still answers them, and none at all is an error.
+func TestAConditionTakesALateReadsAnswer(t *testing.T) {
+	capLateReads(t, 700*time.Millisecond)
+	sel := flow.Selector{ID: "target", Timeout: 200}
+	for _, tt := range []struct {
+		name          string
+		present       bool
+		stuck         time.Duration
+		visible, gone bool
+		unknown       bool
+	}{
+		{"slow, present", true, 250 * time.Millisecond, true, false, false},
+		{"slow, absent", false, 250 * time.Millisecond, false, true, false},
+		{"outlasts the request, present", true, 450 * time.Millisecond, true, false, false},
+		{"outlasts the request, absent", false, 450 * time.Millisecond, false, true, false},
+		{"never answers", true, time.Hour, false, false, true},
+	} {
+		for _, cond := range []struct {
+			name string
+			cond flow.Condition
+			want bool
+		}{
+			{"visible", flow.Condition{Visible: &sel}, tt.visible},
+			{"notVisible", flow.Condition{NotVisible: &sel}, tt.gone},
+		} {
+			t.Run(tt.name+"/"+cond.name, func(t *testing.T) {
+				d := (&stuckServer{present: tt.present, stuck: tt.stuck}).driver(t, 300*time.Millisecond)
+				se := executor.NewScriptEngine()
+				defer se.Close()
+				met, err := se.CheckCondition(context.Background(), cond.cond, d)
+				if met != cond.want || errors.Is(err, core.ErrNoRead) != tt.unknown || (err != nil) != tt.unknown {
+					t.Errorf("met = %v, err = %v; want %v, unknown %v", met, err, cond.want, tt.unknown)
+				}
+			})
+		}
+	}
+}
+
+// TestAnOptionalTapSkipsOnlyOnAbsence pins that an optional tap with nothing
+// read reports that, not a missing element.
+func TestAnOptionalTapSkipsOnlyOnAbsence(t *testing.T) {
+	capLateReads(t, 300*time.Millisecond)
+	for _, stuck := range []time.Duration{0, time.Hour} {
+		d := (&stuckServer{stuck: stuck}).driver(t, 200*time.Millisecond)
+		step := &flow.TapOnStep{BaseStep: flow.BaseStep{TimeoutMs: 100, Optional: true}, Selector: flow.Selector{ID: "target"}}
+		result := d.tapOn(step)
+		if read := stuck == 0; result.Success != read || errors.Is(result.Error, core.ErrNoRead) == read {
+			t.Errorf("stuck %v: Success = %v, %s: %v", stuck, result.Success, result.Message, result.Error)
+		}
+	}
+}
+
+// TestARefusedQueryLeavesThePageSourcesAnswer pins that a completed page source
+// decides when WDA rejects the query, as it does a text with an apostrophe.
+func TestARefusedQueryLeavesThePageSourcesAnswer(t *testing.T) {
+	d := (&stuckServer{refusal: "invalid selector"}).driver(t, time.Second)
+	d.wdaRescues = wdaMissFlipThreshold
+	base := flow.BaseStep{TimeoutMs: 100}
+	sel := &flow.Selector{Text: "Colin's"}
+	if result := d.waitUntil(&flow.WaitUntilStep{BaseStep: base, Visible: sel}); result.Success || !errors.Is(result.Error, flow.ErrNoMatch) {
+		t.Errorf("visible: Success = %v, %s: %v", result.Success, result.Message, result.Error)
+	}
+	if result := d.waitUntil(&flow.WaitUntilStep{BaseStep: base, NotVisible: sel}); !result.Success {
+		t.Errorf("notVisible: %s: %v", result.Message, result.Error)
+	}
+}
+
+// TestAWaitEndedByItsFlowSaysWhatItRead covers a flow's deadline sooner than the step's.
+func TestAWaitEndedByItsFlowSaysWhatItRead(t *testing.T) {
+	capLateReads(t, 700*time.Millisecond)
+	base := flow.BaseStep{TimeoutMs: 5000}
+	sel := flow.Selector{ID: "target"}
+	for _, tt := range []struct {
+		name    string
+		present bool
+		stuck   time.Duration
+		step    flow.Step
+		want    error
+	}{
+		{"absent", false, 0, &flow.WaitUntilStep{BaseStep: base, Visible: &sel}, flow.ErrNoMatch},
+		{"present, then paused past the deadline", true, 0, &flow.AssertNotVisibleStep{BaseStep: base, Selector: sel}, errStillVisible},
+		{"never answers", true, time.Hour, &flow.WaitUntilStep{BaseStep: base, Visible: &sel}, core.ErrNoRead},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := (&stuckServer{present: tt.present, stuck: tt.stuck}).driver(t, 300*time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			defer cancel()
+			d.SetContext(ctx)
+			start := time.Now()
+			result := d.Execute(tt.step)
+			if !errors.Is(result.Error, tt.want) || (tt.want != core.ErrNoRead && errors.Is(result.Error, core.ErrNoRead)) {
+				t.Errorf("Error = %v, want %v", result.Error, tt.want)
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Errorf("took %v past a flow deadline of 150ms", took)
+			}
+		})
+	}
+}
+
+// TestCenteringKeepsTheUnreadError pins that an element lost to an unanswered
+// read after a centering drag is reported as unread.
+func TestCenteringKeepsTheUnreadError(t *testing.T) {
+	capLateReads(t, 300*time.Millisecond)
+	d := (&stuckServer{present: true, stuck: time.Hour, stuckAt: 3}).driver(t, 2100*time.Millisecond)
+	result := d.scrollUntilVisible(&flow.ScrollUntilVisibleStep{Element: flow.Selector{ID: "target"}, CenterElement: true})
+	if !errors.Is(result.Error, core.ErrNoRead) || !strings.Contains(result.Message, "No read completed") {
+		t.Errorf("%s: %v", result.Message, result.Error)
 	}
 }
 
